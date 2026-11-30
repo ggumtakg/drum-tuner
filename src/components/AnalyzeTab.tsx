@@ -30,7 +30,7 @@ const DRUM_TYPE_LABELS: Record<DetectedDrumCandidate['drumType'], string> = {
   snare: '스네어',
 };
 
-const SILENT_CAPTURE_PEAK_THRESHOLD = 0.001;
+const SILENT_CAPTURE_PEAK_THRESHOLD = 0.00015;
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -195,7 +195,7 @@ export function AnalyzeTab({
 
       if (!Number.isFinite(captured.peakLevel) || captured.peakLevel < SILENT_CAPTURE_PEAK_THRESHOLD) {
         setCaptureError(
-          '캡처된 오디오 신호가 없습니다. 유튜브 영상 재생을 켜고 음소거가 해제된 상태에서 다시 캡처해 주세요.',
+          '캡처된 오디오 신호가 없습니다. 유튜브 영상 재생을 켜고 휴대폰 미디어 볼륨이 음소거(0)가 아닌지 확인해 주세요.',
         );
         return;
       }

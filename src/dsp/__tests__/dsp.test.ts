@@ -1152,6 +1152,72 @@ describe('analyzeDrumAudio', () => {
     expect(kicks[0].hitCount).toBe(3);
     expect(result.candidates).toHaveLength(1);
   });
+
+  it('auto-normalizes ultra-low volume (-50 dB, scale=0.003) kick (60 Hz) + snare (200 Hz) groove identically to normal volume', () => {
+    const totalSec = 4.2;
+    const normalTrack = new Float32Array(Math.round(totalSec * SAMPLE_RATE));
+
+    const events: Array<{ timeSec: number; signal: Float32Array }> = [
+      { timeSec: 0.3, signal: synthesizeDrumHit({ fundamentalHz: 60, amplitude: 0.55, decaySec: 0.2, seed: 8101 }) },
+      { timeSec: 0.9, signal: synthesizeSnareWithWires({ fundamentalHz: 200, amplitude: 0.48, wireAmplitude: 0.35, seed: 8201 }) },
+      { timeSec: 1.5, signal: synthesizeDrumHit({ fundamentalHz: 60.1, amplitude: 0.55, decaySec: 0.2, seed: 8102 }) },
+      { timeSec: 2.1, signal: synthesizeSnareWithWires({ fundamentalHz: 199.8, amplitude: 0.48, wireAmplitude: 0.35, seed: 8202 }) },
+      { timeSec: 2.7, signal: synthesizeDrumHit({ fundamentalHz: 59.9, amplitude: 0.55, decaySec: 0.2, seed: 8103 }) },
+      { timeSec: 3.3, signal: synthesizeSnareWithWires({ fundamentalHz: 200.2, amplitude: 0.48, wireAmplitude: 0.35, seed: 8203 }) },
+    ];
+
+    for (const ev of events) {
+      const start = Math.round(ev.timeSec * SAMPLE_RATE);
+      for (let i = 0; i < ev.signal.length && start + i < normalTrack.length; i++) {
+        normalTrack[start + i] += ev.signal[i];
+      }
+    }
+
+    const scale = 0.003; // ~-50 dB (Android 1-step media volume level)
+    const lowVolumeTrack = new Float32Array(normalTrack.length);
+    for (let i = 0; i < normalTrack.length; i++) {
+      lowVolumeTrack[i] = normalTrack[i] * scale;
+    }
+
+    const normalResult = analyzeDrumAudio(normalTrack, SAMPLE_RATE);
+    const lowResult = analyzeDrumAudio(lowVolumeTrack, SAMPLE_RATE);
+
+    const normalKicks = normalResult.candidates.filter((c) => c.drumType === 'kick');
+    const normalSnares = normalResult.candidates.filter((c) => c.drumType === 'snare');
+    const lowKicks = lowResult.candidates.filter((c) => c.drumType === 'kick');
+    const lowSnares = lowResult.candidates.filter((c) => c.drumType === 'snare');
+
+    expect(normalResult.candidates).toHaveLength(2);
+    expect(lowResult.candidates).toHaveLength(2);
+    expect(lowKicks).toHaveLength(1);
+    expect(lowSnares).toHaveLength(1);
+
+    expect(lowResult.validHitCount).toBe(normalResult.validHitCount);
+    expect(lowKicks[0].hitCount).toBe(3);
+    expect(lowSnares[0].hitCount).toBe(3);
+    expect(Math.abs(lowKicks[0].estimatedHz - 60)).toBeLessThanOrEqual(1.0);
+    expect(Math.abs(lowSnares[0].estimatedHz - 200)).toBeLessThanOrEqual(1.5);
+    expect(Math.abs(lowKicks[0].estimatedHz - normalKicks[0].estimatedHz)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(lowSnares[0].estimatedHz - normalSnares[0].estimatedHz)).toBeLessThanOrEqual(0.5);
+  });
+
+  it('returns empty candidates without amplifying digital silence or ultra-low floor noise (peak < 0.0001)', () => {
+    const silence = new Float32Array(Math.round(3.0 * SAMPLE_RATE));
+    const silenceResult = analyzeDrumAudio(silence, SAMPLE_RATE);
+    expect(silenceResult.candidates).toEqual([]);
+    expect(silenceResult.validHitCount).toBe(0);
+    expect(silenceResult.totalOnsets).toBe(0);
+    expect(silenceResult.hasStrongAccompaniment).toBe(false);
+    expect(silenceResult.accompanimentNotice).toBeNull();
+
+    const floorNoise = generateNoise(Math.round(3.0 * SAMPLE_RATE), 0.00008, 8801);
+    const noiseResult = analyzeDrumAudio(floorNoise, SAMPLE_RATE);
+    expect(noiseResult.candidates).toEqual([]);
+    expect(noiseResult.validHitCount).toBe(0);
+    expect(noiseResult.totalOnsets).toBe(0);
+    expect(noiseResult.hasStrongAccompaniment).toBe(false);
+    expect(noiseResult.accompanimentNotice).toBeNull();
+  });
 });
 
 function synthesizePitchDropKick(options: {

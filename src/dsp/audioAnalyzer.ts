@@ -30,6 +30,9 @@ export interface AudioAnalysisOptions {
 const DEFAULT_MAX_DURATION_SEC = 90;
 const BLOCK_MS = 10;
 const ONSET_MERGE_WINDOW_MS = 40;
+const MIN_ACTIVE_PEAK = 0.00015;
+const NORMALIZE_TARGET_PEAK = 0.85;
+const MAX_NORMALIZE_GAIN = 250;
 
 // Pipeline A: Low-band kick dedicated (30~105 Hz)
 const KICK_BAND_LOW_HZ = 30;
@@ -941,9 +944,33 @@ export function analyzeDrumAudio(
   mean /= maxSamples;
 
   const centered = new Float32Array(maxSamples);
+  let peakAbs = 0;
   for (let i = 0; i < maxSamples; i++) {
     const v = samples[i];
-    centered[i] = Number.isFinite(v) ? v - mean : 0;
+    const c = Number.isFinite(v) ? v - mean : 0;
+    centered[i] = c;
+    const absC = Math.abs(c);
+    if (absC > peakAbs) {
+      peakAbs = absC;
+    }
+  }
+
+  if (peakAbs < MIN_ACTIVE_PEAK) {
+    return {
+      durationSec,
+      totalOnsets: 0,
+      validHitCount: 0,
+      hasStrongAccompaniment: false,
+      accompanimentNotice: null,
+      candidates: [],
+    };
+  }
+
+  if (peakAbs < NORMALIZE_TARGET_PEAK) {
+    const gain = Math.min(MAX_NORMALIZE_GAIN, NORMALIZE_TARGET_PEAK / peakAbs);
+    for (let i = 0; i < maxSamples; i++) {
+      centered[i] *= gain;
+    }
   }
 
   const hasStrongAccompaniment = detectStrongAccompaniment(centered, sampleRate);
