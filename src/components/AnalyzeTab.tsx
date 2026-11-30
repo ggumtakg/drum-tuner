@@ -576,6 +576,14 @@ export function AnalyzeTab({
                 </p>
               )}
 
+              {isAndroidApp && captureSupported !== false && (
+                <p className="yt-capture-steps">
+                  Android 권한 창에 &apos;화면 공유/녹화&apos;로 표시되지만, 실제로는 화면을 전혀
+                  캡처·저장하지 않으며 드럼 튜너 앱 안에서 재생되는 오디오만 분석에 사용 후 즉시
+                  폐기됩니다.
+                </p>
+              )}
+
               {captureNotice && (
                 <p className="yt-capture-info" role="status">
                   {captureNotice}

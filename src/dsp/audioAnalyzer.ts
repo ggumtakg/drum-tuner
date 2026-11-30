@@ -33,13 +33,33 @@ const MIN_ONSET_INTERVAL_MS = 140;
 const SETTLE_MS = 18;
 const RESONANCE_MS = 120;
 const MIN_RESONANCE_MS = 70;
-const MIN_VALID_CONFIDENCE = 0.52;
-const CLUSTER_TOLERANCE_RATIO = 0.06;
+const MIN_STABILITY_RESONANCE_MS = 90;
+const STABILITY_SUBWINDOW_RATIO = 0.7;
+const MAX_PITCH_DRIFT_RATIO = 0.08;
+const MIN_VALID_CONFIDENCE = 0.6;
 const MAX_CANDIDATES = 8;
 const MAX_SAMPLE_TIMESTAMPS = 5;
 const MIN_DRUM_HZ = 30;
 const MAX_DRUM_HZ = 600;
 const BUTTERWORTH_Q = Math.SQRT1_2;
+
+const BODY_ONSET_LOW_HZ = 35;
+const BODY_ONSET_HIGH_HZ = 500;
+const MIN_BODY_ENERGY_RATIO = 0.24;
+const MIN_SNARE_WIRE_RATIO = 0.14;
+const MAX_SNARE_WIRE_RATIO = 2.4;
+const MAX_CYMBAL_ULTRA_HIGH_RATIO = 1.5;
+
+const CLUSTER_TOLERANCE_BY_TYPE: Record<'kick' | 'tom' | 'snare', number> = {
+  kick: 0.12,
+  snare: 0.1,
+  tom: 0.07,
+};
+const SNARE_OVERTONE_MIN_RATIO = 1.45;
+const SNARE_OVERTONE_MAX_RATIO = 2.2;
+const SNARE_OVERTONE_MAX_COUNT_RATIO = 0.35;
+const ONE_OFF_PRUNE_MIN_VALID_HITS = 6;
+const ONE_OFF_KEEP_MIN_CONFIDENCE = 0.78;
 
 const ACCOMPANIMENT_RATIO_THRESHOLD = 0.12;
 const ACCOMPANIMENT_MIN_FLOOR_RMS = 0.003;
@@ -205,11 +225,32 @@ function detectOnsets(
     return { onsets: [], hasStrongAccompaniment: false };
   }
 
+  // Evaluate continuous accompaniment on full-band audio to preserve vocal/guitar/band detection
+  const fullBlockRms = new Float32Array(numBlocks);
+  for (let b = 0; b < numBlocks; b++) {
+    const start = b * hopSamples;
+    fullBlockRms[b] = computeRms(centered, start, start + hopSamples);
+  }
+  const sortedFullRms = Array.from(fullBlockRms).sort((a, b) => a - b);
+  const fullP30 = computePercentile(sortedFullRms, 0.3);
+  const fullP95 = computePercentile(sortedFullRms, 0.95);
+  const hasStrongAccompaniment =
+    fullP95 > 1e-4 &&
+    fullP30 > ACCOMPANIMENT_MIN_FLOOR_RMS &&
+    fullP30 / fullP95 >= ACCOMPANIMENT_RATIO_THRESHOLD;
+
+  // Detect onsets strictly in the 35~500 Hz drum-body band (cascaded LP for strong cymbal rejection)
+  const bodyFiltered = applyBandpass(centered, sampleRate, BODY_ONSET_LOW_HZ, BODY_ONSET_HIGH_HZ);
+  const bodySignal = runBiquad(
+    bodyFiltered,
+    designBiquad(sampleRate, 'lowpass', Math.min(BODY_ONSET_HIGH_HZ, sampleRate * 0.45)),
+  );
+
   const blockRms = new Float32Array(numBlocks);
   const flux = new Float32Array(numBlocks);
   for (let b = 0; b < numBlocks; b++) {
     const start = b * hopSamples;
-    const rms = computeRms(centered, start, start + hopSamples);
+    const rms = computeRms(bodySignal, start, start + hopSamples);
     blockRms[b] = rms;
     flux[b] = b > 0 ? Math.max(0, rms - blockRms[b - 1]) : 0;
   }
@@ -217,10 +258,6 @@ function detectOnsets(
   const sortedRms = Array.from(blockRms).sort((a, b) => a - b);
   const p30 = computePercentile(sortedRms, 0.3);
   const p95 = computePercentile(sortedRms, 0.95);
-  const hasStrongAccompaniment =
-    p95 > 1e-4 &&
-    p30 > ACCOMPANIMENT_MIN_FLOOR_RMS &&
-    p30 / p95 >= ACCOMPANIMENT_RATIO_THRESHOLD;
 
   const globalFloor = Math.max(p30, 1e-4);
   const minPeakRms = Math.max(p95 * 0.04, 0.003);
@@ -257,12 +294,12 @@ function detectOnsets(
       continue;
     }
 
-    // Refine onset sample to the attack edge within [b-1, b+1) blocks
+    // Refine onset sample to the drum-body attack edge within [b-1, b+1) blocks
     const refineStart = Math.max(0, (b - 1) * hopSamples);
-    const refineEnd = Math.min(centered.length, (b + 1) * hopSamples);
+    const refineEnd = Math.min(bodySignal.length, (b + 1) * hopSamples);
     let localPeak = 0;
     for (let i = refineStart; i < refineEnd; i++) {
-      const a = Math.abs(centered[i]);
+      const a = Math.abs(bodySignal[i]);
       if (a > localPeak) {
         localPeak = a;
       }
@@ -272,7 +309,7 @@ function detectOnsets(
     const edgeThreshold = localPeak * 0.25;
     if (edgeThreshold > 0) {
       for (let i = refineStart; i < refineEnd; i++) {
-        if (Math.abs(centered[i]) >= edgeThreshold) {
+        if (Math.abs(bodySignal[i]) >= edgeThreshold) {
           onsetSample = i;
           break;
         }
@@ -294,16 +331,28 @@ function classifyDrumType(frequencyHz: number, wireRatio: number): 'kick' | 'tom
   if (frequencyHz < 85) {
     return 'kick';
   }
-  if (frequencyHz >= 130 && wireRatio >= 0.14) {
+  if (
+    frequencyHz >= 130 &&
+    wireRatio >= MIN_SNARE_WIRE_RATIO &&
+    wireRatio <= MAX_SNARE_WIRE_RATIO
+  ) {
     return 'snare';
   }
   return 'tom';
+}
+
+function computeMeanConfidence(cluster: HitCluster): number {
+  if (cluster.confidences.length === 0) {
+    return 0;
+  }
+  return cluster.confidences.reduce((sum, c) => sum + c, 0) / cluster.confidences.length;
 }
 
 function clusterHits(hits: readonly ValidHit[]): HitCluster[] {
   const clusters: HitCluster[] = [];
 
   for (const hit of hits) {
+    const tolerance = CLUSTER_TOLERANCE_BY_TYPE[hit.drumType];
     let bestCluster: HitCluster | null = null;
     let bestRelDiff = Infinity;
 
@@ -313,7 +362,7 @@ function clusterHits(hits: readonly ValidHit[]): HitCluster[] {
       }
       const centerHz = computeMedian(cluster.frequencies);
       const relDiff = Math.abs(hit.hz - centerHz) / centerHz;
-      if (relDiff <= CLUSTER_TOLERANCE_RATIO && relDiff < bestRelDiff) {
+      if (relDiff <= tolerance && relDiff < bestRelDiff) {
         bestRelDiff = relDiff;
         bestCluster = cluster;
       }
@@ -333,11 +382,12 @@ function clusterHits(hits: readonly ValidHit[]): HitCluster[] {
     }
   }
 
-  // Merge any same-type clusters whose final medians ended up within ±6%
+  // Merge any same-type clusters whose final medians ended up within drum-specific tolerance
   let merged = true;
   while (merged) {
     merged = false;
     for (let i = 0; i < clusters.length && !merged; i++) {
+      const tolerance = CLUSTER_TOLERANCE_BY_TYPE[clusters[i].drumType];
       for (let j = i + 1; j < clusters.length; j++) {
         if (clusters[i].drumType !== clusters[j].drumType) {
           continue;
@@ -345,7 +395,7 @@ function clusterHits(hits: readonly ValidHit[]): HitCluster[] {
         const medI = computeMedian(clusters[i].frequencies);
         const medJ = computeMedian(clusters[j].frequencies);
         const relDiff = Math.abs(medI - medJ) / Math.min(medI, medJ);
-        if (relDiff <= CLUSTER_TOLERANCE_RATIO) {
+        if (relDiff <= tolerance) {
           clusters[i].frequencies.push(...clusters[j].frequencies);
           clusters[i].confidences.push(...clusters[j].confidences);
           clusters[i].timestamps.push(...clusters[j].timestamps);
@@ -357,7 +407,71 @@ function clusterHits(hits: readonly ValidHit[]): HitCluster[] {
     }
   }
 
-  return clusters;
+  // Prune snare overtone outlier clusters (1.45x ~ 2.2x of dominant primary snare with <= 35% hit count)
+  let filtered = clusters;
+  const snareClusters = filtered.filter((c) => c.drumType === 'snare');
+  if (snareClusters.length >= 2) {
+    const primarySnare = [...snareClusters].sort((a, b) => {
+      if (b.frequencies.length !== a.frequencies.length) {
+        return b.frequencies.length - a.frequencies.length;
+      }
+      const confDiff = computeMeanConfidence(b) - computeMeanConfidence(a);
+      if (Math.abs(confDiff) > 1e-6) {
+        return confDiff;
+      }
+      return computeMedian(a.frequencies) - computeMedian(b.frequencies);
+    })[0];
+
+    const primaryCount = primarySnare.frequencies.length;
+    if (primaryCount >= 2) {
+      const primaryHz = computeMedian(primarySnare.frequencies);
+      filtered = filtered.filter((cluster) => {
+        if (cluster.drumType !== 'snare' || cluster === primarySnare) {
+          return true;
+        }
+        const ratio = computeMedian(cluster.frequencies) / primaryHz;
+        const isOvertoneBand =
+          ratio >= SNARE_OVERTONE_MIN_RATIO && ratio <= SNARE_OVERTONE_MAX_RATIO;
+        const isMinorCount = cluster.frequencies.length <= primaryCount * SNARE_OVERTONE_MAX_COUNT_RATIO;
+        return !(isOvertoneBand && isMinorCount);
+      });
+    }
+  }
+
+  // Prune 1-hit artifact clusters when the recording has enough valid hits (>= 6)
+  if (hits.length >= ONE_OFF_PRUNE_MIN_VALID_HITS) {
+    const hasPrimaryByType: Record<'kick' | 'tom' | 'snare', boolean> = {
+      kick: false,
+      tom: false,
+      snare: false,
+    };
+    const countByType: Record<'kick' | 'tom' | 'snare', number> = {
+      kick: 0,
+      tom: 0,
+      snare: 0,
+    };
+    for (const cluster of filtered) {
+      countByType[cluster.drumType]++;
+      if (cluster.frequencies.length >= 2) {
+        hasPrimaryByType[cluster.drumType] = true;
+      }
+    }
+
+    filtered = filtered.filter((cluster) => {
+      if (cluster.frequencies.length >= 2) {
+        return true;
+      }
+      if (hasPrimaryByType[cluster.drumType]) {
+        return false;
+      }
+      // Preserve a single unique high-confidence hit for an otherwise unrepresented drum type (e.g. solo tom hit)
+      const isUniqueOfType = countByType[cluster.drumType] === 1;
+      const confidence = computeMeanConfidence(cluster);
+      return isUniqueOfType && confidence >= ONE_OFF_KEEP_MIN_CONFIDENCE;
+    });
+  }
+
+  return filtered;
 }
 
 /**
@@ -422,6 +536,7 @@ export function analyzeDrumAudio(
   const settleSamples = Math.round((sampleRate * SETTLE_MS) / 1000);
   const resonanceSamples = Math.round((sampleRate * RESONANCE_MS) / 1000);
   const minResonanceSamples = Math.round((sampleRate * MIN_RESONANCE_MS) / 1000);
+  const minStabilitySamples = Math.round((sampleRate * MIN_STABILITY_RESONANCE_MS) / 1000);
 
   const validHits: ValidHit[] = [];
 
@@ -434,6 +549,12 @@ export function analyzeDrumAudio(
 
     // Feed onset..resEnd through each band filter so transient filter settling happens before resStart
     const segment = centered.subarray(onsetSample, resEnd);
+    const rawResonance = segment.subarray(settleSamples);
+    const totalResonanceRms = computeRms(rawResonance, 0, rawResonance.length);
+    if (totalResonanceRms < 1e-5) {
+      continue;
+    }
+
     const bandOutputs = BODY_BANDS.map((band) => {
       const filtered = applyBandpass(segment, sampleRate, band.lowHz, band.highHz);
       const resonance = filtered.subarray(settleSamples);
@@ -450,6 +571,14 @@ export function analyzeDrumAudio(
     const wireResonance = wireFiltered.subarray(settleSamples);
     const wireRms = computeRms(wireResonance, 0, wireResonance.length);
 
+    let cymbalUltraHighRms = 0;
+    const ultraHighMaxHz = Math.min(14000, sampleRate * 0.45);
+    if (ultraHighMaxHz > 5100) {
+      const ultraHighFiltered = applyBandpass(segment, sampleRate, 5000, ultraHighMaxHz);
+      const ultraHighResonance = ultraHighFiltered.subarray(settleSamples);
+      cymbalUltraHighRms = computeRms(ultraHighResonance, 0, ultraHighResonance.length);
+    }
+
     // Rank body bands by energy; evaluate dominant band first (and fallback to 2nd band for boundary pitches)
     const rankedBands = [...bandOutputs].sort((a, b) => b.rms - a.rms);
     const dominantBodyRms = rankedBands[0]?.rms ?? 0;
@@ -457,7 +586,20 @@ export function analyzeDrumAudio(
       continue;
     }
 
+    // Reject cymbals and metallic non-drum transients before pitch estimation
+    const bodyEnergyRatio = dominantBodyRms / totalResonanceRms;
+    const wireRatio = wireRms / dominantBodyRms;
+    const cymbalUltraHighRatio = cymbalUltraHighRms / dominantBodyRms;
+    if (
+      bodyEnergyRatio < MIN_BODY_ENERGY_RATIO ||
+      wireRatio > MAX_SNARE_WIRE_RATIO ||
+      cymbalUltraHighRatio > MAX_CYMBAL_ULTRA_HIGH_RATIO
+    ) {
+      continue;
+    }
+
     let bestPitch: PitchDetectionResult | null = null;
+    let bestBand: (typeof rankedBands)[number] | null = null;
 
     for (let i = 0; i < Math.min(2, rankedBands.length); i++) {
       const candidateBand = rankedBands[i];
@@ -473,14 +615,16 @@ export function analyzeDrumAudio(
       }
       if (!bestPitch || detected.confidence > bestPitch.confidence) {
         bestPitch = detected;
+        bestBand = candidateBand;
       }
-      if (bestPitch.confidence >= 0.65) {
+      if (bestPitch.confidence >= 0.75) {
         break;
       }
     }
 
     if (
       !bestPitch ||
+      !bestBand ||
       bestPitch.confidence < MIN_VALID_CONFIDENCE ||
       bestPitch.frequencyHz < MIN_DRUM_HZ ||
       bestPitch.frequencyHz > MAX_DRUM_HZ
@@ -488,7 +632,36 @@ export function analyzeDrumAudio(
       continue;
     }
 
-    const wireRatio = wireRms / dominantBodyRms;
+    // Temporal pitch stability guard on overlapping 70% subwindows when window >= 90ms
+    if (bestBand.resonance.length >= minStabilitySamples) {
+      const subLen = Math.round(bestBand.resonance.length * STABILITY_SUBWINDOW_RATIO);
+      const minCyclesSamples = Math.ceil((sampleRate / bestPitch.frequencyHz) * 2.2);
+      if (subLen >= minCyclesSamples) {
+        const subOptions = {
+          minHz: Math.max(26, bestBand.band.lowHz * 0.9),
+          maxHz: Math.min(560, bestBand.band.highHz * 1.1),
+        };
+        const firstPitch = detectDrumPitch(
+          bestBand.resonance.subarray(0, subLen),
+          sampleRate,
+          subOptions,
+        );
+        const secondPitch = detectDrumPitch(
+          bestBand.resonance.subarray(bestBand.resonance.length - subLen),
+          sampleRate,
+          subOptions,
+        );
+        if (!firstPitch || !secondPitch) {
+          continue;
+        }
+        const pitchDriftRatio =
+          Math.abs(firstPitch.frequencyHz - secondPitch.frequencyHz) / bestPitch.frequencyHz;
+        if (pitchDriftRatio > MAX_PITCH_DRIFT_RATIO) {
+          continue;
+        }
+      }
+    }
+
     const drumType = classifyDrumType(bestPitch.frequencyHz, wireRatio);
 
     validHits.push({

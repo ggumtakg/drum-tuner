@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.util.Base64;
@@ -103,7 +104,14 @@ public class InternalAudioCapturePlugin extends Plugin {
         }
 
         try {
-            Intent captureIntent = projectionManager.createScreenCaptureIntent();
+            Intent captureIntent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                captureIntent = projectionManager.createScreenCaptureIntent(
+                    MediaProjectionConfig.createConfigForDefaultDisplay()
+                );
+            } else {
+                captureIntent = projectionManager.createScreenCaptureIntent();
+            }
             startActivityForResult(call, captureIntent, "mediaProjectionCallback");
         } catch (Exception ex) {
             startInProgress.set(false);

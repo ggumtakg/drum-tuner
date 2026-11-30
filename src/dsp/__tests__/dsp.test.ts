@@ -797,6 +797,67 @@ function synthesizeSnareWithWires(options: {
   return out;
 }
 
+function synthesizeCymbalHit(options: {
+  kind: 'hihat' | 'ride' | 'crash';
+  amplitude?: number;
+  seed?: number;
+}): Float32Array {
+  const seed = options.seed ?? 4001;
+  const spec =
+    options.kind === 'hihat'
+      ? {
+          durationSec: 0.14,
+          decaySec: 0.04,
+          lowHz: 5500,
+          highHz: 14000,
+          partials: [3410, 5120, 7480, 9830],
+          lowShimmerAmp: 0,
+        }
+      : options.kind === 'ride'
+        ? {
+            durationSec: 0.35,
+            decaySec: 0.14,
+            lowHz: 3500,
+            highHz: 13500,
+            partials: [2450, 3890, 5710, 8240],
+            lowShimmerAmp: 0.02,
+          }
+        : {
+            durationSec: 0.5,
+            decaySec: 0.22,
+            lowHz: 1800,
+            highHz: 14000,
+            partials: [1920, 3140, 4870, 7120, 9650],
+            lowShimmerAmp: 0.05,
+          };
+
+  const amplitude = options.amplitude ?? 0.45;
+  const totalSamples = Math.round(spec.durationSec * SAMPLE_RATE);
+  const rawNoise = generateNoise(totalSamples, amplitude, seed);
+  const filter = new CascadedBandpassFilter(SAMPLE_RATE, spec.lowHz, spec.highHz);
+  const metalNoise = filter.processBlock(rawNoise);
+
+  const out = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / SAMPLE_RATE;
+    const env = Math.exp(-t / spec.decaySec);
+    let partialsSum = 0;
+    for (let p = 0; p < spec.partials.length; p++) {
+      partialsSum += Math.sin(2 * Math.PI * spec.partials[p] * t);
+    }
+    const partials = (amplitude * 0.22 * partialsSum) / spec.partials.length;
+    const lowShimmer =
+      spec.lowShimmerAmp > 0
+        ? amplitude *
+          spec.lowShimmerAmp *
+          Math.sin(2 * Math.PI * 310 * t) *
+          Math.exp(-t / (spec.decaySec * 0.6))
+        : 0;
+    out[i] = (metalNoise[i] * 1.4 + partials) * env + lowShimmer;
+  }
+  return out;
+}
+
 describe('analyzeDrumAudio', () => {
   it('detects and clusters kick (60 Hz), tom (120 Hz), and snare (200 Hz + wires) accurately', () => {
     const totalSec = 5.2;
@@ -876,6 +937,98 @@ describe('analyzeDrumAudio', () => {
     expect(result.accompanimentNotice).toContain('반주 또는 배경 소음이 강해');
     expect(result.validHitCount).toBeGreaterThanOrEqual(2);
     expect(result.candidates.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('rejects solo cymbal sequences (hi-hat, ride, crash) with zero snare false positives', () => {
+    const totalSec = 4.6;
+    const track = new Float32Array(Math.round(totalSec * SAMPLE_RATE));
+
+    const cymbalEvents: Array<{ timeSec: number; signal: Float32Array }> = [
+      { timeSec: 0.25, signal: synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.48, seed: 5001 }) },
+      { timeSec: 0.65, signal: synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.52, seed: 5002 }) },
+      { timeSec: 1.15, signal: synthesizeCymbalHit({ kind: 'ride', amplitude: 0.5, seed: 5003 }) },
+      { timeSec: 1.75, signal: synthesizeCymbalHit({ kind: 'crash', amplitude: 0.55, seed: 5004 }) },
+      { timeSec: 2.55, signal: synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.45, seed: 5005 }) },
+      { timeSec: 3.05, signal: synthesizeCymbalHit({ kind: 'ride', amplitude: 0.52, seed: 5006 }) },
+      { timeSec: 3.7, signal: synthesizeCymbalHit({ kind: 'crash', amplitude: 0.58, seed: 5007 }) },
+    ];
+
+    for (const ev of cymbalEvents) {
+      const start = Math.round(ev.timeSec * SAMPLE_RATE);
+      for (let i = 0; i < ev.signal.length && start + i < track.length; i++) {
+        track[start + i] += ev.signal[i];
+      }
+    }
+
+    const result = analyzeDrumAudio(track, SAMPLE_RATE);
+    const snareCandidates = result.candidates.filter((c) => c.drumType === 'snare');
+    expect(snareCandidates).toHaveLength(0);
+    expect(result.candidates).toHaveLength(0);
+  });
+
+  it('clusters realistic drum groove (dynamic kick, snare+cymbals, solo hi-hats, rack tom) into 1 kick, 1 snare, 1 tom', () => {
+    const totalSec = 5.4;
+    const track = new Float32Array(Math.round(totalSec * SAMPLE_RATE));
+
+    const mixAt = (timeSec: number, signal: Float32Array) => {
+      const start = Math.round(timeSec * SAMPLE_RATE);
+      for (let i = 0; i < signal.length && start + i < track.length; i++) {
+        track[start + i] += signal[i];
+      }
+    };
+
+    // 4 kicks with realistic dynamic pitch drift (57.5~62.5 Hz)
+    mixAt(0.25, synthesizeDrumHit({ fundamentalHz: 57.5, amplitude: 0.52, decaySec: 0.2, seed: 6001 }));
+    mixAt(0.25, synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.22, seed: 6101 }));
+
+    mixAt(1.25, synthesizeDrumHit({ fundamentalHz: 62.5, amplitude: 0.62, decaySec: 0.2, seed: 6002 }));
+
+    mixAt(2.25, synthesizeDrumHit({ fundamentalHz: 60.0, amplitude: 0.56, decaySec: 0.2, seed: 6003 }));
+    mixAt(2.25, synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.22, seed: 6102 }));
+
+    mixAt(3.25, synthesizeDrumHit({ fundamentalHz: 59.2, amplitude: 0.58, decaySec: 0.2, seed: 6004 }));
+
+    // 4 snares (194~206 Hz + wires), with hi-hat / crash mixed into some hits
+    mixAt(0.75, synthesizeSnareWithWires({ fundamentalHz: 194.0, amplitude: 0.48, wireAmplitude: 0.34, seed: 6011 }));
+    mixAt(0.75, synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.22, seed: 6111 }));
+
+    mixAt(1.75, synthesizeSnareWithWires({ fundamentalHz: 206.0, amplitude: 0.52, wireAmplitude: 0.36, seed: 6012 }));
+    mixAt(1.75, synthesizeCymbalHit({ kind: 'crash', amplitude: 0.22, seed: 6112 }));
+
+    mixAt(2.75, synthesizeSnareWithWires({ fundamentalHz: 198.5, amplitude: 0.48, wireAmplitude: 0.34, seed: 6013 }));
+    mixAt(2.75, synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.22, seed: 6113 }));
+
+    mixAt(3.75, synthesizeSnareWithWires({ fundamentalHz: 201.5, amplitude: 0.5, wireAmplitude: 0.35, seed: 6014 }));
+
+    // 6 standalone hi-hats interspersed in the groove
+    const soloHihatTimes = [0.5, 1.0, 1.5, 2.5, 3.0, 3.5];
+    soloHihatTimes.forEach((timeSec, idx) => {
+      mixAt(timeSec, synthesizeCymbalHit({ kind: 'hihat', amplitude: 0.36, seed: 6200 + idx }));
+    });
+
+    // 2 rack tom hits (~125 Hz)
+    mixAt(4.3, synthesizeDrumHit({ fundamentalHz: 125.0, amplitude: 0.52, decaySec: 0.18, seed: 6021 }));
+    mixAt(4.85, synthesizeDrumHit({ fundamentalHz: 125.6, amplitude: 0.5, decaySec: 0.18, seed: 6022 }));
+
+    const result = analyzeDrumAudio(track, SAMPLE_RATE);
+
+    const kicks = result.candidates.filter((c) => c.drumType === 'kick');
+    const snares = result.candidates.filter((c) => c.drumType === 'snare');
+    const toms = result.candidates.filter((c) => c.drumType === 'tom');
+
+    expect(kicks).toHaveLength(1);
+    expect(snares).toHaveLength(1);
+    expect(toms).toHaveLength(1);
+    expect(result.candidates).toHaveLength(3);
+
+    expect(Math.abs(kicks[0].estimatedHz - 60)).toBeLessThanOrEqual(3.0);
+    expect(kicks[0].hitCount).toBe(4);
+
+    expect(Math.abs(snares[0].estimatedHz - 200)).toBeLessThanOrEqual(5.0);
+    expect(snares[0].hitCount).toBe(4);
+
+    expect(Math.abs(toms[0].estimatedHz - 125)).toBeLessThanOrEqual(2.0);
+    expect(toms[0].hitCount).toBe(2);
   });
 });
 
