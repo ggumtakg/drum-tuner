@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   CascadedBandpassFilter,
   DrumHitAnalyzer,
+  NOTE_NAMES,
   computeBandpassRange,
   detectDrumPitch,
   evaluateTuning,
   frequencyToNote,
+  getValidOctavesForNote,
   linearToDb,
+  noteToFrequency,
+  parseNoteInput,
+  resolveNoteToTargetHz,
   type DrumHitResult,
 } from '../index.ts';
 
@@ -155,6 +160,119 @@ describe('note & tuning evaluation', () => {
     expect(high.deltaHz).toBeCloseTo(4.2, 5);
     expect(high.normalizedOffset).toBeGreaterThan(0);
     expect(high.targetNote.label).toBe('G2');
+  });
+
+  it('converts note names and octaves to A4=440 equal-tempered frequencies', () => {
+    expect(NOTE_NAMES).toHaveLength(12);
+    expect(noteToFrequency('A', 4)).toBe(440);
+    expect(noteToFrequency('C#', 3)).toBe(138.6);
+    expect(noteToFrequency('A', 2)).toBe(110);
+    expect(noteToFrequency('B', 0)).toBe(30.9);
+    expect(noteToFrequency('D', 5)).toBe(587.3);
+  });
+
+  it('computes valid octaves and resolves preferred octaves within [30, 600] Hz boundaries', () => {
+    expect(getValidOctavesForNote('B')).toEqual([0, 1, 2, 3, 4]);
+    expect(getValidOctavesForNote('C')).toEqual([1, 2, 3, 4, 5]);
+    expect(getValidOctavesForNote('D')).toEqual([1, 2, 3, 4, 5]);
+    expect(getValidOctavesForNote('D#')).toEqual([1, 2, 3, 4]);
+    expect(getValidOctavesForNote('A#')).toEqual([1, 2, 3, 4]);
+
+    for (const note of NOTE_NAMES) {
+      const octaves = getValidOctavesForNote(note);
+      expect(octaves.length).toBeGreaterThan(0);
+      for (const oct of octaves) {
+        const hz = noteToFrequency(note, oct);
+        expect(hz).toBeGreaterThanOrEqual(30);
+        expect(hz).toBeLessThanOrEqual(600);
+      }
+    }
+
+    expect(resolveNoteToTargetHz('C#', 3)).toEqual({
+      name: 'C#',
+      octave: 3,
+      label: 'C#3',
+      frequencyHz: 138.6,
+    });
+    expect(resolveNoteToTargetHz('C#', 0)).toEqual({
+      name: 'C#',
+      octave: 1,
+      label: 'C#1',
+      frequencyHz: 34.6,
+    });
+    expect(resolveNoteToTargetHz('D#', 6)).toEqual({
+      name: 'D#',
+      octave: 4,
+      label: 'D#4',
+      frequencyHz: 311.1,
+    });
+  });
+
+  it('parses note input with enharmonics, case/space tolerance, default octave, and range validation', () => {
+    expect(parseNoteInput('C#')).toEqual({
+      name: 'C#',
+      octave: 3,
+      label: 'C#3',
+      frequencyHz: 138.6,
+    });
+    expect(parseNoteInput('c#3')).toEqual({
+      name: 'C#',
+      octave: 3,
+      label: 'C#3',
+      frequencyHz: 138.6,
+    });
+    expect(parseNoteInput('  Db 3 ')).toEqual({
+      name: 'C#',
+      octave: 3,
+      label: 'C#3',
+      frequencyHz: 138.6,
+    });
+    expect(parseNoteInput('Bb2')).toEqual({
+      name: 'A#',
+      octave: 2,
+      label: 'A#2',
+      frequencyHz: 116.5,
+    });
+    expect(parseNoteInput('b♭2')).toEqual({
+      name: 'A#',
+      octave: 2,
+      label: 'A#2',
+      frequencyHz: 116.5,
+    });
+
+    // Enharmonic boundary octaves
+    expect(parseNoteInput('Cb4')).toEqual({
+      name: 'B',
+      octave: 3,
+      label: 'B3',
+      frequencyHz: 246.9,
+    });
+    expect(parseNoteInput('B#2')).toEqual({
+      name: 'C',
+      octave: 3,
+      label: 'C3',
+      frequencyHz: 130.8,
+    });
+    expect(parseNoteInput('E#3')).toEqual({
+      name: 'F',
+      octave: 3,
+      label: 'F3',
+      frequencyHz: 174.6,
+    });
+
+    // Out-of-range explicit octaves return null
+    expect(parseNoteInput('C#0')).toBeNull();
+    expect(parseNoteInput('C#6')).toBeNull();
+    expect(parseNoteInput('A#0')).toBeNull();
+    expect(parseNoteInput('D#5')).toBeNull();
+
+    // Unrecognized strings return null
+    expect(parseNoteInput('')).toBeNull();
+    expect(parseNoteInput('   ')).toBeNull();
+    expect(parseNoteInput('H3')).toBeNull();
+    expect(parseNoteInput('C##3')).toBeNull();
+    expect(parseNoteInput('120')).toBeNull();
+    expect(parseNoteInput('C3.5')).toBeNull();
   });
 });
 

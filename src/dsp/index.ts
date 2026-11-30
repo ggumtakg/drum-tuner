@@ -1,7 +1,14 @@
 export {
+  NOTE_NAMES,
   frequencyToNote,
+  noteToFrequency,
+  getValidOctavesForNote,
+  resolveNoteToTargetHz,
+  parseNoteInput,
   evaluateTuning,
+  type NoteName,
   type NoteInfo,
+  type ResolvedNote,
   type TuningStatus,
   type TuningEvaluation,
 } from './note.ts';

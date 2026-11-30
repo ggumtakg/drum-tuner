@@ -1,5 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { frequencyToNote } from '../dsp/index.ts';
+import {
+  NOTE_NAMES,
+  frequencyToNote,
+  getValidOctavesForNote,
+  noteToFrequency,
+  parseNoteInput,
+  resolveNoteToTargetHz,
+  type NoteName,
+} from '../dsp/index.ts';
 import {
   MAX_NAME_LENGTH,
   MAX_TARGET_HZ,
@@ -18,12 +26,148 @@ export interface PresetsTabProps {
   onSelectPreset: (preset: DrumPreset) => void;
 }
 
-function getPreviewNoteLabel(hzText: string): string | null {
+const EXPLICIT_OCTAVE_NOTE_RE = /^[a-gA-G][#♯b♭]?-?\d+$/;
+
+function getPreviewNote(hzText: string) {
   const parsed = Number(hzText);
-  if (!Number.isFinite(parsed) || parsed < MIN_TARGET_HZ || parsed > MAX_TARGET_HZ) {
+  if (hzText.trim() === '' || !Number.isFinite(parsed) || parsed < MIN_TARGET_HZ || parsed > MAX_TARGET_HZ) {
     return null;
   }
-  return frequencyToNote(parsed).label;
+  return frequencyToNote(parsed);
+}
+
+function getNoteErrorMessage(raw: string): string {
+  const compact = raw.replace(/\s+/g, '');
+  if (EXPLICIT_OCTAVE_NOTE_RE.test(compact)) {
+    return `해당 옥타브는 ${MIN_TARGET_HZ}~${MAX_TARGET_HZ} Hz 범위를 벗어납니다.`;
+  }
+  return '인식할 수 없는 음이름입니다. 예: C#3, A2, Bb2';
+}
+
+interface PresetNoteHelperProps {
+  hzText: string;
+  onApplyHz: (nextHzText: string) => void;
+}
+
+function PresetNoteHelper({ hzText, onApplyHz }: PresetNoteHelperProps) {
+  const [noteText, setNoteText] = useState('');
+  const [noteError, setNoteError] = useState<string | null>(null);
+
+  const previewNote = getPreviewNote(hzText);
+  const currentNoteName: NoteName = previewNote?.name ?? 'C';
+  const preferredOctave = previewNote?.octave ?? 3;
+  const validOctaves = getValidOctavesForNote(currentNoteName, MIN_TARGET_HZ, MAX_TARGET_HZ);
+  const selectedOctave = validOctaves.includes(preferredOctave)
+    ? preferredOctave
+    : validOctaves[0];
+
+  const applyNoteText = () => {
+    const trimmed = noteText.trim();
+    if (trimmed.length === 0) {
+      setNoteError('음이름을 입력해 주세요. 예: C#3, A2');
+      return;
+    }
+    const resolved = parseNoteInput(trimmed, preferredOctave, MIN_TARGET_HZ, MAX_TARGET_HZ);
+    if (!resolved) {
+      setNoteError(getNoteErrorMessage(trimmed));
+      return;
+    }
+    setNoteError(null);
+    setNoteText('');
+    onApplyHz(String(resolved.frequencyHz));
+  };
+
+  const handleSelectNote = (nextName: NoteName) => {
+    const resolved = resolveNoteToTargetHz(
+      nextName,
+      preferredOctave,
+      MIN_TARGET_HZ,
+      MAX_TARGET_HZ,
+    );
+    setNoteError(null);
+    onApplyHz(String(resolved.frequencyHz));
+  };
+
+  const handleSelectOctave = (nextOctave: number) => {
+    const nextHz = noteToFrequency(currentNoteName, nextOctave);
+    setNoteError(null);
+    onApplyHz(String(nextHz));
+  };
+
+  return (
+    <div className="preset-note-helper" aria-label="음계로 주파수 빠른 설정">
+      <span className="preset-note-helper-label">음계로 빠르게 설정</span>
+      <div className="note-select-row">
+        <select
+          className="note-select"
+          aria-label="프리셋 음이름 선택"
+          value={currentNoteName}
+          onChange={(e) => handleSelectNote(e.target.value as NoteName)}
+        >
+          {NOTE_NAMES.map((noteName) => (
+            <option key={noteName} value={noteName}>
+              {noteName}
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="note-select tabular"
+          aria-label="프리셋 옥타브 선택"
+          value={selectedOctave}
+          onChange={(e) => handleSelectOctave(Number(e.target.value))}
+        >
+          {validOctaves.map((oct) => {
+            const hz = noteToFrequency(currentNoteName, oct);
+            return (
+              <option key={oct} value={oct}>
+                {currentNoteName}
+                {oct} ({hz.toFixed(1)} Hz)
+              </option>
+            );
+          })}
+        </select>
+      </div>
+
+      <div className="note-input-form">
+        <input
+          type="text"
+          className="note-text-input"
+          placeholder="음계 입력 (예: C#3, A2)"
+          value={noteText}
+          onChange={(e) => {
+            setNoteText(e.target.value);
+            if (noteError) {
+              setNoteError(null);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              applyNoteText();
+            }
+          }}
+          aria-label="프리셋 음이름 직접 입력"
+          autoCapitalize="characters"
+          autoCorrect="off"
+          spellCheck={false}
+        />
+        <button
+          type="button"
+          className="btn btn-secondary btn-compact note-apply-btn"
+          onClick={applyNoteText}
+        >
+          적용
+        </button>
+      </div>
+
+      {noteError && (
+        <p className="field-error" role="alert">
+          {noteError}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function PresetsTab({
@@ -46,7 +190,8 @@ export function PresetsTab({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  const createNotePreview = getPreviewNoteLabel(newHzText);
+  const createNotePreview = getPreviewNote(newHzText)?.label ?? null;
+  const editNotePreview = getPreviewNote(editHzText)?.label ?? null;
 
   const handleCreateSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -128,6 +273,15 @@ export function PresetsTab({
               />
             </label>
           </div>
+          <PresetNoteHelper
+            hzText={newHzText}
+            onApplyHz={(nextHz) => {
+              setNewHzText(nextHz);
+              if (createError) {
+                setCreateError(null);
+              }
+            }}
+          />
           {createError && (
             <p className="field-error" role="alert">
               {createError}
@@ -180,7 +334,10 @@ export function PresetsTab({
                           />
                         </label>
                         <label className="form-field form-field-hz">
-                          <span>주파수 (Hz)</span>
+                          <span>
+                            주파수 (Hz)
+                            {editNotePreview ? ` · ${editNotePreview}` : ''}
+                          </span>
                           <input
                             type="number"
                             inputMode="decimal"
@@ -192,6 +349,15 @@ export function PresetsTab({
                           />
                         </label>
                       </div>
+                      <PresetNoteHelper
+                        hzText={editHzText}
+                        onApplyHz={(nextHz) => {
+                          setEditHzText(nextHz);
+                          if (editError) {
+                            setEditError(null);
+                          }
+                        }}
+                      />
                       {editError && (
                         <p className="field-error" role="alert">
                           {editError}

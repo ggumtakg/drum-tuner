@@ -4,6 +4,7 @@ import {
   type MicEngineError,
   type MicEngineStatus,
 } from './audio/micEngine.ts';
+import { TonePlayer } from './audio/tonePlayer.ts';
 import { BottomNav, type AppTab } from './components/BottomNav.tsx';
 import { InputMeter } from './components/InputMeter.tsx';
 import { KitsTab } from './components/KitsTab.tsx';
@@ -14,6 +15,7 @@ import { TargetHeader } from './components/TargetHeader.tsx';
 import { TuningGauge, type HitNoticeKind } from './components/TuningGauge.tsx';
 import {
   evaluateTuning,
+  frequencyToNote,
   type DrumHitResult,
   type FrameAnalysisResult,
 } from './dsp/index.ts';
@@ -72,6 +74,10 @@ export function App() {
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [calibrationProgress, setCalibrationProgress] = useState(0);
   const [calibrationNotice, setCalibrationNotice] = useState<string | null>(null);
+
+  // Continuous reference tone playback state
+  const [isTonePlaying, setIsTonePlaying] = useState(false);
+  const [toneError, setToneError] = useState<string | null>(null);
 
   // Persist every state change to localStorage
   useEffect(() => {
@@ -144,6 +150,7 @@ export function App() {
 
   const lastMeterUpdateRef = useRef<number>(0);
   const micEngineRef = useRef<MicEngine | null>(null);
+  const tonePlayerRef = useRef<TonePlayer | null>(null);
 
   const handleAudioFrame = useCallback((frame: FrameAnalysisResult) => {
     const now = performance.now();
@@ -247,6 +254,49 @@ export function App() {
     // Intentionally initialize engine once; dynamic config updates are synced below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleAudioFrame]);
+
+  // Initialize TonePlayer once and clean up completely on unmount
+  useEffect(() => {
+    const player = new TonePlayer();
+    tonePlayerRef.current = player;
+
+    return () => {
+      player.dispose();
+      tonePlayerRef.current = null;
+    };
+  }, []);
+
+  // Update reference tone frequency in real time without stopping playback
+  useEffect(() => {
+    if (tonePlayerRef.current?.isPlaying()) {
+      tonePlayerRef.current.setFrequency(activeTargetHz);
+    }
+  }, [activeTargetHz]);
+
+  const handleToggleTone = useCallback(async () => {
+    const player = tonePlayerRef.current;
+    if (!player) {
+      return;
+    }
+    if (player.isPlaying()) {
+      player.stop();
+      setIsTonePlaying(false);
+      return;
+    }
+    setToneError(null);
+    const started = await player.start(tuningContextRef.current.targetHz);
+    if (started) {
+      setIsTonePlaying(true);
+    } else {
+      setIsTonePlaying(false);
+      setToneError('이 브라우저에서는 기준음 재생을 시작할 수 없습니다.');
+    }
+  }, []);
+
+  const handleStopTone = useCallback(() => {
+    tonePlayerRef.current?.stop();
+    setIsTonePlaying(false);
+  }, []);
 
   // Sync DSP analyzer configuration whenever target Hz or settings change
   useEffect(() => {
@@ -554,9 +604,32 @@ export function App() {
     [presetMap, clearMeasurement],
   );
 
+  const activeTargetNote = frequencyToNote(activeTargetHz);
+  const formattedTargetHz = Number.isInteger(activeTargetHz)
+    ? String(activeTargetHz)
+    : activeTargetHz.toFixed(1);
+
   return (
     <div className="app-shell">
       <main className="app-main">
+        {activeTab !== 'tuner' && isTonePlaying && (
+          <div className="global-tone-banner" role="status" aria-live="polite">
+            <div className="global-tone-info">
+              <span className="tone-live-dot" aria-hidden="true" />
+              <span className="global-tone-text tabular">
+                기준음 재생 중 ({formattedTargetHz} Hz · {activeTargetNote.label})
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-tone-stop-compact btn-compact"
+              onClick={handleStopTone}
+            >
+              ■ 정지
+            </button>
+          </div>
+        )}
+
         {activeTab === 'tuner' && (
           <div className="tab-stack">
             {isKitMode && activeKit && (
@@ -575,8 +648,13 @@ export function App() {
               activePresetName={activePreset?.name ?? null}
               targetHz={activeTargetHz}
               isTemporaryOverride={isTemporaryOverride}
+              isTonePlaying={isTonePlaying}
+              toneError={toneError}
               onChangeTargetHz={handleChangeTargetHz}
               onQuickSavePreset={handleQuickSavePreset}
+              onToggleTone={() => {
+                void handleToggleTone();
+              }}
             />
 
             <TuningGauge
