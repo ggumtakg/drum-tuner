@@ -16,10 +16,23 @@ export const MIN_TARGET_FILTER_SPAN_PCT = 15;
 export const MAX_TARGET_FILTER_SPAN_PCT = 80;
 export const DEFAULT_TARGET_FILTER_SPAN_PCT = 40;
 
+export type DrumType = 'generic' | 'snare' | 'tom' | 'kick';
+export type DrumHeadSide = 'batter' | 'reso';
+
+const VALID_DRUM_TYPES: ReadonlySet<string> = new Set<DrumType>([
+  'generic',
+  'snare',
+  'tom',
+  'kick',
+]);
+
 export interface DrumPreset {
   id: string;
   name: string;
   targetHz: number;
+  resoHz?: number | null;
+  drumType?: DrumType;
+  snareWires?: boolean;
   updatedAt: number;
 }
 
@@ -43,6 +56,10 @@ export interface LastSelection {
   activeKitId: string | null;
   activeKitIndex: number;
   manualTargetHz: number;
+  activeHead: DrumHeadSide;
+  manualResoHz: number | null;
+  manualDrumType: DrumType;
+  manualSnareWires: boolean;
 }
 
 export interface PersistedState {
@@ -59,12 +76,18 @@ export interface PresetInput {
   id?: string;
   name: string;
   targetHz: number;
+  resoHz?: number | null;
+  drumType?: DrumType;
+  snareWires?: boolean;
   now?: number;
 }
 
 export interface PresetPatch {
   name?: string;
   targetHz?: number;
+  resoHz?: number | null;
+  drumType?: DrumType;
+  snareWires?: boolean;
   now?: number;
 }
 
@@ -153,6 +176,24 @@ export function validateTargetFilterSpanPct(spanPct: number): number {
   return Math.round(spanPct);
 }
 
+function isValidDrumType(value: unknown): value is DrumType {
+  return typeof value === 'string' && VALID_DRUM_TYPES.has(value);
+}
+
+function validateDrumType(drumType: DrumType): DrumType {
+  if (!isValidDrumType(drumType)) {
+    throw new RangeError(`올바르지 않은 드럼 종류입니다: ${String(drumType)}`);
+  }
+  return drumType;
+}
+
+function validateOptionalResoHz(resoHz: number | null | undefined): number | null {
+  if (resoHz === null || resoHz === undefined) {
+    return null;
+  }
+  return validateTargetHz(resoHz);
+}
+
 export function createDefaultSettings(): TunerSettings {
   return {
     toleranceHz: DEFAULT_TOLERANCE_HZ,
@@ -164,10 +205,42 @@ export function createDefaultSettings(): TunerSettings {
 
 export function createDefaultState(now: number = Date.now()): PersistedState {
   const presets: DrumPreset[] = [
-    { id: 'preset-kick', name: '킥', targetHz: 60, updatedAt: now },
-    { id: 'preset-floor-tom', name: '플로어탐', targetHz: 90, updatedAt: now },
-    { id: 'preset-rack-tom', name: '랙탐', targetHz: 135, updatedAt: now },
-    { id: 'preset-snare', name: '스네어', targetHz: 200, updatedAt: now },
+    {
+      id: 'preset-kick',
+      name: '킥',
+      targetHz: 60,
+      resoHz: null,
+      drumType: 'kick',
+      snareWires: false,
+      updatedAt: now,
+    },
+    {
+      id: 'preset-floor-tom',
+      name: '플로어탐',
+      targetHz: 90,
+      resoHz: null,
+      drumType: 'tom',
+      snareWires: false,
+      updatedAt: now,
+    },
+    {
+      id: 'preset-rack-tom',
+      name: '랙탐',
+      targetHz: 135,
+      resoHz: null,
+      drumType: 'tom',
+      snareWires: false,
+      updatedAt: now,
+    },
+    {
+      id: 'preset-snare',
+      name: '스네어',
+      targetHz: 230,
+      resoHz: 340,
+      drumType: 'snare',
+      snareWires: true,
+      updatedAt: now,
+    },
   ];
 
   const kits: DrumKit[] = [
@@ -190,6 +263,10 @@ export function createDefaultState(now: number = Date.now()): PersistedState {
       activeKitId: kits[0].id,
       activeKitIndex: 0,
       manualTargetHz: presets[0].targetHz,
+      activeHead: 'batter',
+      manualResoHz: null,
+      manualDrumType: 'generic',
+      manualSnareWires: false,
     },
   };
 }
@@ -239,12 +316,50 @@ function sanitizeLastSelection(
     );
   }
 
+  let manualResoHz: number | null = null;
+  if (
+    typeof selection?.manualResoHz === 'number' &&
+    Number.isFinite(selection.manualResoHz)
+  ) {
+    manualResoHz = roundToOneDecimal(
+      Math.max(MIN_TARGET_HZ, Math.min(MAX_TARGET_HZ, selection.manualResoHz)),
+    );
+  }
+
+  const manualDrumType: DrumType = isValidDrumType(selection?.manualDrumType)
+    ? selection.manualDrumType
+    : 'generic';
+
+  const manualSnareWires: boolean =
+    typeof selection?.manualSnareWires === 'boolean' ? selection.manualSnareWires : false;
+
+  let activeTargetHasDualHead = false;
+  if (mode === 'kit' && activeKit) {
+    const kitPresetId = activeKit.presetIds[activeKitIndex];
+    const kitPreset = kitPresetId ? presetMap.get(kitPresetId) : undefined;
+    activeTargetHasDualHead =
+      typeof kitPreset?.resoHz === 'number' && Number.isFinite(kitPreset.resoHz);
+  } else if (activePresetId !== null) {
+    const singlePreset = presetMap.get(activePresetId);
+    activeTargetHasDualHead =
+      typeof singlePreset?.resoHz === 'number' && Number.isFinite(singlePreset.resoHz);
+  } else {
+    activeTargetHasDualHead = manualResoHz !== null;
+  }
+
+  const activeHead: DrumHeadSide =
+    selection?.activeHead === 'reso' && activeTargetHasDualHead ? 'reso' : 'batter';
+
   return {
     mode,
     activePresetId,
     activeKitId,
     activeKitIndex,
     manualTargetHz,
+    activeHead,
+    manualResoHz,
+    manualDrumType,
+    manualSnareWires,
   };
 }
 
@@ -256,6 +371,11 @@ function filterValidPresetIds(presetIds: string[], presets: DrumPreset[]): strin
 export function addPreset(state: PersistedState, input: PresetInput): PersistedState {
   const name = validateName(input.name);
   const targetHz = validateTargetHz(input.targetHz);
+  const resoHz = validateOptionalResoHz(input.resoHz);
+  const drumType: DrumType =
+    input.drumType !== undefined ? validateDrumType(input.drumType) : 'generic';
+  const snareWires: boolean =
+    input.snareWires !== undefined ? Boolean(input.snareWires) : drumType === 'snare';
   const now = input.now ?? Date.now();
   const id = input.id?.trim() || generateId('preset');
 
@@ -267,6 +387,9 @@ export function addPreset(state: PersistedState, input: PresetInput): PersistedS
     id,
     name,
     targetHz,
+    resoHz,
+    drumType,
+    snareWires,
     updatedAt: now,
   };
 
@@ -290,6 +413,20 @@ export function updatePreset(
   const nextName = patch.name !== undefined ? validateName(patch.name) : current.name;
   const nextTargetHz =
     patch.targetHz !== undefined ? validateTargetHz(patch.targetHz) : current.targetHz;
+  const nextResoHz =
+    patch.resoHz !== undefined
+      ? validateOptionalResoHz(patch.resoHz)
+      : (current.resoHz ?? null);
+  const nextDrumType: DrumType =
+    patch.drumType !== undefined
+      ? validateDrumType(patch.drumType)
+      : (current.drumType ?? 'generic');
+  const nextSnareWires: boolean =
+    patch.snareWires !== undefined
+      ? Boolean(patch.snareWires)
+      : current.snareWires !== undefined
+        ? current.snareWires
+        : nextDrumType === 'snare';
   const now = patch.now ?? Date.now();
 
   const nextPresets = state.presets.slice();
@@ -297,12 +434,18 @@ export function updatePreset(
     ...current,
     name: nextName,
     targetHz: nextTargetHz,
+    resoHz: nextResoHz,
+    drumType: nextDrumType,
+    snareWires: nextSnareWires,
     updatedAt: now,
   };
+
+  const nextSelection = sanitizeLastSelection(state.lastSelection, nextPresets, state.kits);
 
   return {
     ...state,
     presets: nextPresets,
+    lastSelection: nextSelection,
   };
 }
 
@@ -491,11 +634,22 @@ function parsePersistedState(raw: unknown): PersistedState | null {
     try {
       const name = validateName(item.name as string);
       const targetHz = validateTargetHz(item.targetHz as number);
+      let resoHz: number | null = null;
+      if (item.resoHz !== undefined && item.resoHz !== null) {
+        try {
+          resoHz = validateTargetHz(item.resoHz as number);
+        } catch {
+          resoHz = null;
+        }
+      }
+      const drumType: DrumType = isValidDrumType(item.drumType) ? item.drumType : 'generic';
+      const snareWires: boolean =
+        typeof item.snareWires === 'boolean' ? item.snareWires : drumType === 'snare';
       const updatedAt =
         typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt)
           ? item.updatedAt
           : Date.now();
-      presets.push({ id: item.id, name, targetHz, updatedAt });
+      presets.push({ id: item.id, name, targetHz, resoHz, drumType, snareWires, updatedAt });
       seenPresetIds.add(item.id);
     } catch {
       continue;

@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  computeCoupledAcoustics,
+  type SnareWireTension,
+} from '../audio/drumSimulator.ts';
+import {
   NOTE_NAMES,
   frequencyToNote,
   getValidOctavesForNote,
@@ -8,22 +12,61 @@ import {
   resolveNoteToTargetHz,
   type NoteName,
 } from '../dsp/index.ts';
-import { MAX_NAME_LENGTH, MAX_TARGET_HZ, MIN_TARGET_HZ } from '../storage/tunerStore.ts';
+import {
+  MAX_NAME_LENGTH,
+  MAX_TARGET_HZ,
+  MIN_TARGET_HZ,
+  type DrumHeadSide,
+  type DrumType,
+} from '../storage/tunerStore.ts';
+
+export interface QuickSavePresetPayload {
+  name: string;
+  targetHz: number;
+  resoHz: number | null;
+  drumType: DrumType;
+  snareWires: boolean;
+}
 
 export interface TargetHeaderProps {
   mode: 'single' | 'kit';
   activePresetName: string | null;
   targetHz: number;
+  batterHz: number;
+  resoHz: number | null;
+  activeHead: DrumHeadSide;
+  drumType: DrumType;
+  snareWires: boolean;
+  wireTension: SnareWireTension;
   isTemporaryOverride: boolean;
   isTonePlaying: boolean;
   toneError?: string | null;
+  simError?: string | null;
   onChangeTargetHz: (nextHz: number) => void;
-  onQuickSavePreset: (name: string, targetHz: number) => string | null;
+  onChangeActiveHead: (head: DrumHeadSide) => void;
+  onToggleDualHead: () => void;
+  onToggleSnareWires: () => void;
+  onChangeWireTension: (tension: SnareWireTension) => void;
+  onPlayHitPreview: () => void;
+  onQuickSavePreset: (payload: QuickSavePresetPayload) => string | null;
   onToggleTone: () => void;
 }
 
 const NUDGE_DELTAS = [-5, -1, 1, 5] as const;
 const EXPLICIT_OCTAVE_NOTE_RE = /^[a-gA-G][#♯b♭]?-?\d+$/;
+
+const WIRE_TENSION_OPTIONS: ReadonlyArray<{ value: SnareWireTension; label: string }> = [
+  { value: 'loose', label: '느슨함' },
+  { value: 'medium', label: '보통' },
+  { value: 'tight', label: '팽팽함' },
+];
+
+const DRUM_TYPE_LABELS: Record<DrumType, string> = {
+  generic: '일반',
+  snare: '스네어',
+  tom: '탐',
+  kick: '킥',
+};
 
 function formatHzValue(hz: number): string {
   return Number.isInteger(hz) ? String(hz) : hz.toFixed(1);
@@ -46,10 +89,22 @@ export function TargetHeader({
   mode,
   activePresetName,
   targetHz,
+  batterHz,
+  resoHz,
+  activeHead,
+  drumType,
+  snareWires,
+  wireTension,
   isTemporaryOverride,
   isTonePlaying,
   toneError = null,
+  simError = null,
   onChangeTargetHz,
+  onChangeActiveHead,
+  onToggleDualHead,
+  onToggleSnareWires,
+  onChangeWireTension,
+  onPlayHitPreview,
   onQuickSavePreset,
   onToggleTone,
 }: TargetHeaderProps) {
@@ -62,7 +117,10 @@ export function TargetHeader({
 
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
-  const [saveHzText, setSaveHzText] = useState(() => formatHzValue(targetHz));
+  const [saveBatterHzText, setSaveBatterHzText] = useState(() => formatHzValue(batterHz));
+  const [saveResoHzText, setSaveResoHzText] = useState(() =>
+    resoHz !== null ? formatHzValue(resoHz) : '',
+  );
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
@@ -72,7 +130,7 @@ export function TargetHeader({
       setInputError(null);
     }
     setNoteInputError(null);
-  }, [targetHz]);
+  }, [targetHz, activeHead]);
 
   useEffect(() => {
     if (!saveNotice) {
@@ -82,6 +140,7 @@ export function TargetHeader({
     return () => window.clearTimeout(timer);
   }, [saveNotice]);
 
+  const isDualHead = resoHz !== null;
   const targetNote = frequencyToNote(targetHz);
   const currentNoteName: NoteName = targetNote.name;
   const validOctaves = getValidOctavesForNote(currentNoteName, MIN_TARGET_HZ, MAX_TARGET_HZ);
@@ -91,6 +150,21 @@ export function TargetHeader({
 
   const isManualSingle = mode === 'single' && activePresetName === null;
   const showQuickSaveTrigger = isManualSingle || isTemporaryOverride;
+
+  const coupledAcoustics = isDualHead
+    ? computeCoupledAcoustics(batterHz, resoHz, drumType)
+    : null;
+  const coupledNote = coupledAcoustics
+    ? frequencyToNote(coupledAcoustics.coupledFundamentalHz)
+    : null;
+
+  const headGuideText = isDualHead
+    ? activeHead === 'batter'
+      ? '상피 조율: 하피를 뮤트하고 타격하세요'
+      : drumType === 'snare'
+        ? '하피 조율: 상피를 뮤트하고 스네어 스트랜드를 끄세요'
+        : '하피 조율: 상피를 뮤트하고 타격하세요'
+    : null;
 
   const commitHzText = (raw: string) => {
     const trimmed = raw.trim();
@@ -175,20 +249,40 @@ export function TargetHeader({
   };
 
   const handleOpenQuickSave = () => {
-    setSaveName(activePresetName ? `${activePresetName} (${formatHzValue(targetHz)}Hz)` : '');
-    setSaveHzText(formatHzValue(targetHz));
+    setSaveName(activePresetName ? `${activePresetName} (${formatHzValue(batterHz)}Hz)` : '');
+    setSaveBatterHzText(formatHzValue(batterHz));
+    setSaveResoHzText(resoHz !== null ? formatHzValue(resoHz) : '');
     setSaveError(null);
     setSaveOpen(true);
   };
 
   const handleQuickSaveSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const parsedHz = Number(saveHzText);
-    if (!Number.isFinite(parsedHz)) {
-      setSaveError(`목표 주파수는 ${MIN_TARGET_HZ}~${MAX_TARGET_HZ} Hz 숫자여야 합니다.`);
+    const parsedBatter = Number(saveBatterHzText);
+    if (saveBatterHzText.trim() === '' || !Number.isFinite(parsedBatter)) {
+      setSaveError(
+        `${isDualHead ? '상피' : '목표'} 주파수는 ${MIN_TARGET_HZ}~${MAX_TARGET_HZ} Hz 숫자여야 합니다.`,
+      );
       return;
     }
-    const error = onQuickSavePreset(saveName, parsedHz);
+
+    let parsedReso: number | null = null;
+    if (isDualHead) {
+      const candidateReso = Number(saveResoHzText);
+      if (saveResoHzText.trim() === '' || !Number.isFinite(candidateReso)) {
+        setSaveError(`하피 주파수는 ${MIN_TARGET_HZ}~${MAX_TARGET_HZ} Hz 숫자여야 합니다.`);
+        return;
+      }
+      parsedReso = candidateReso;
+    }
+
+    const error = onQuickSavePreset({
+      name: saveName,
+      targetHz: parsedBatter,
+      resoHz: parsedReso,
+      drumType,
+      snareWires,
+    });
     if (error) {
       setSaveError(error);
       return;
@@ -202,9 +296,15 @@ export function TargetHeader({
     <section className="card target-header" aria-label="목표 주파수 설정">
       <div className="target-title-row">
         <div className="target-identity">
-          <span className="target-label">현재 목표</span>
+          <span className="target-label">
+            현재 목표
+            {isDualHead ? (activeHead === 'batter' ? ' · 상피 (Batter)' : ' · 하피 (Reso)') : ''}
+          </span>
           <div className="target-name-line">
             <h1 className="target-name">{activePresetName ?? '직접 입력'}</h1>
+            {drumType !== 'generic' && (
+              <span className="badge badge-drum-type">{DRUM_TYPE_LABELS[drumType]}</span>
+            )}
             {isTemporaryOverride && (
               <span className="badge badge-warn">임시 변경</span>
             )}
@@ -214,20 +314,69 @@ export function TargetHeader({
           </div>
         </div>
 
-        {showQuickSaveTrigger && !saveOpen && (
-          <button
-            type="button"
-            className="btn btn-accent-outline btn-compact"
-            onClick={handleOpenQuickSave}
-          >
-            프리셋으로 저장
-          </button>
-        )}
+        <div className="target-header-actions">
+          {mode === 'single' && (
+            <button
+              type="button"
+              className={`btn btn-compact ${isDualHead ? 'btn-ghost' : 'btn-secondary'}`}
+              onClick={onToggleDualHead}
+            >
+              {isDualHead ? '단일로 전환' : '양면 조율 켜기'}
+            </button>
+          )}
+          {showQuickSaveTrigger && !saveOpen && (
+            <button
+              type="button"
+              className="btn btn-accent-outline btn-compact"
+              onClick={handleOpenQuickSave}
+            >
+              프리셋으로 저장
+            </button>
+          )}
+        </div>
       </div>
+
+      {isDualHead && (
+        <div className="dual-head-block">
+          <div className="head-segment-switch" role="tablist" aria-label="상피/하피 선택">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeHead === 'batter'}
+              className={`head-segment-btn ${activeHead === 'batter' ? 'is-active' : ''}`}
+              onClick={() => onChangeActiveHead('batter')}
+            >
+              <span className="head-segment-title">상피 (Batter)</span>
+              <span className="head-segment-hz tabular">{formatHzValue(batterHz)} Hz</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeHead === 'reso'}
+              className={`head-segment-btn ${activeHead === 'reso' ? 'is-active' : ''}`}
+              onClick={() => onChangeActiveHead('reso')}
+            >
+              <span className="head-segment-title">하피 (Reso)</span>
+              <span className="head-segment-hz tabular">{formatHzValue(resoHz)} Hz</span>
+            </button>
+          </div>
+          {headGuideText && (
+            <p className="head-guide-line" role="status">
+              {headGuideText}
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="target-controls-row">
         <label className="hz-input-box">
-          <span className="sr-only">목표 주파수 (Hz)</span>
+          <span className="sr-only">
+            {isDualHead
+              ? activeHead === 'batter'
+                ? '상피 목표 주파수 (Hz)'
+                : '하피 목표 주파수 (Hz)'
+              : '목표 주파수 (Hz)'}
+          </span>
           <input
             type="number"
             inputMode="decimal"
@@ -248,7 +397,13 @@ export function TargetHeader({
                 e.currentTarget.blur();
               }
             }}
-            aria-label="목표 주파수 입력 (Hz)"
+            aria-label={
+              isDualHead
+                ? activeHead === 'batter'
+                  ? '상피 목표 주파수 입력 (Hz)'
+                  : '하피 목표 주파수 입력 (Hz)'
+                : '목표 주파수 입력 (Hz)'
+            }
             className="hz-number-input"
           />
           <span className="hz-unit">Hz</span>
@@ -380,6 +535,72 @@ export function TargetHeader({
         </p>
       )}
 
+      <div className="hit-preview-card" aria-label="드럼 타격 미리듣기">
+        <div className="hit-preview-top">
+          <button
+            type="button"
+            className="btn btn-hit-preview"
+            onClick={onPlayHitPreview}
+          >
+            <span className="hit-preview-btn-main">
+              {isDualHead ? '🥁 양면 타격 미리듣기' : '🥁 타격 미리듣기'}
+            </span>
+            <span className="hit-preview-btn-sub">
+              {snareWires ? '스트랜드 ON' : '개방 울림'}
+            </span>
+          </button>
+
+          {coupledAcoustics && coupledNote && (
+            <div className="coupled-info-line tabular">
+              <span className="coupled-info-label">뮤트 해제</span>
+              <strong>
+                결합 기본음 ~{coupledAcoustics.coupledFundamentalHz.toFixed(1)} Hz ({coupledNote.label})
+              </strong>
+            </div>
+          )}
+        </div>
+
+        <div className="wire-control-block">
+          <div className="wire-toggle-row">
+            <span className="wire-control-label">스네어 스트랜드</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={snareWires}
+              className={`toggle-switch ${snareWires ? 'is-on' : ''}`}
+              onClick={onToggleSnareWires}
+            >
+              <span className="toggle-knob" aria-hidden="true" />
+              <span className="toggle-text">{snareWires ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
+
+          {snareWires && (
+            <div className="wire-tension-row" role="group" aria-label="스네어 스트랜드 장력">
+              {WIRE_TENSION_OPTIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  className={`btn btn-chip btn-compact ${
+                    wireTension === option.value ? 'is-selected' : ''
+                  }`}
+                  aria-pressed={wireTension === option.value}
+                  onClick={() => onChangeWireTension(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {simError && (
+          <p className="field-error" role="alert">
+            {simError}
+          </p>
+        )}
+      </div>
+
       {saveNotice && (
         <p className="field-success" role="status">
           {saveNotice}
@@ -401,8 +622,8 @@ export function TargetHeader({
               취소
             </button>
           </div>
-          <div className="quick-save-fields">
-            <label className="form-field">
+          <div className={`quick-save-fields ${isDualHead ? 'is-dual' : ''}`}>
+            <label className="form-field quick-save-name-field">
               <span>드럼 이름</span>
               <input
                 type="text"
@@ -414,18 +635,39 @@ export function TargetHeader({
               />
             </label>
             <label className="form-field form-field-hz">
-              <span>주파수 (Hz)</span>
+              <span>{isDualHead ? '상피 (Hz)' : '주파수 (Hz)'}</span>
               <input
                 type="number"
                 inputMode="decimal"
                 min={MIN_TARGET_HZ}
                 max={MAX_TARGET_HZ}
                 step="0.1"
-                value={saveHzText}
-                onChange={(e) => setSaveHzText(e.target.value)}
+                value={saveBatterHzText}
+                onChange={(e) => setSaveBatterHzText(e.target.value)}
               />
             </label>
+            {isDualHead && (
+              <label className="form-field form-field-hz">
+                <span>하피 (Hz)</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={MIN_TARGET_HZ}
+                  max={MAX_TARGET_HZ}
+                  step="0.1"
+                  value={saveResoHzText}
+                  onChange={(e) => setSaveResoHzText(e.target.value)}
+                />
+              </label>
+            )}
           </div>
+          {(isDualHead || drumType !== 'generic' || snareWires) && (
+            <p className="quick-save-meta">
+              저장 설정: {DRUM_TYPE_LABELS[drumType]}
+              {isDualHead ? ' · 양면(상피+하피)' : ' · 단일'}
+              {snareWires ? ' · 스트랜드 ON' : ''}
+            </p>
+          )}
           {saveError && (
             <p className="field-error" role="alert">
               {saveError}

@@ -40,3 +40,10 @@ export {
   type CalibrationResult,
   type FrameAnalysisResult,
 } from './hitDetector.ts';
+
+export {
+  analyzeDrumAudio,
+  type DetectedDrumCandidate,
+  type AudioAnalysisResult,
+  type AudioAnalysisOptions,
+} from './audioAnalyzer.ts';

@@ -47,7 +47,9 @@ const COOLDOWN_MS = 220;
 const TRANSIENT_SUBBLOCK_MS = 21.333;
 const TRANSIENT_RISE_RATIO = 2.2;
 const ATTACK_SLOPE_RATIO = 1.6;
-const CLIPPING_PEAK_THRESHOLD = 0.98;
+const CAPTURE_CLIP_SAMPLE_THRESHOLD = 0.985;
+const CAPTURE_CLIP_RATIO_THRESHOLD = 0.005;
+const MIN_CAPTURE_CLIP_SAMPLES = 4;
 const MIN_VALID_CONFIDENCE = 0.6;
 const MIN_SUBWINDOW_CONFIDENCE = 0.55;
 const MAX_PITCH_DRIFT_RATIO = 0.045;
@@ -113,6 +115,7 @@ export class DrumHitAnalyzer {
   private readonly captureBuffer: Float32Array;
   private captureIndex = 0;
   private hitPeakRaw = 0;
+  private captureClippedSamples = 0;
   private triggerNoiseFloorRms = MIN_LINEAR;
 
   private noiseFloorRms = dbToLinear(-60);
@@ -120,7 +123,6 @@ export class DrumHitAnalyzer {
   private prevShortRms = dbToLinear(-60);
   private prevPrevShortRms = dbToLinear(-60);
   private shortWindowSumSq = 0;
-  private shortWindowPeakRaw = 0;
   private shortWindowCount = 0;
 
   private isCalibrating = false;
@@ -210,6 +212,8 @@ export class DrumHitAnalyzer {
     // Abort any in-progress hit capture cleanly
     this.state = 'idle';
     this.captureIndex = 0;
+    this.hitPeakRaw = 0;
+    this.captureClippedSamples = 0;
     this.settleRemaining = 0;
     this.cooldownRemaining = 0;
   }
@@ -228,8 +232,8 @@ export class DrumHitAnalyzer {
     this.cooldownRemaining = 0;
     this.captureIndex = 0;
     this.hitPeakRaw = 0;
+    this.captureClippedSamples = 0;
     this.shortWindowSumSq = 0;
-    this.shortWindowPeakRaw = 0;
     this.shortWindowCount = 0;
   }
 
@@ -240,12 +244,12 @@ export class DrumHitAnalyzer {
     this.cooldownRemaining = 0;
     this.captureIndex = 0;
     this.hitPeakRaw = 0;
+    this.captureClippedSamples = 0;
     this.noiseFloorRms = dbToLinear(-60);
     this.noiseFloorInitialized = false;
     this.prevShortRms = dbToLinear(-60);
     this.prevPrevShortRms = dbToLinear(-60);
     this.shortWindowSumSq = 0;
-    this.shortWindowPeakRaw = 0;
     this.shortWindowCount = 0;
     this.cancelCalibration();
   }
@@ -332,7 +336,6 @@ export class DrumHitAnalyzer {
         this.prevShortRms = this.noiseFloorRms;
         this.prevPrevShortRms = this.noiseFloorRms;
         this.shortWindowSumSq = 0;
-        this.shortWindowPeakRaw = 0;
         this.shortWindowCount = 0;
         this.gateThresholdDb = recommendedGate;
         this.isCalibrating = false;
@@ -369,10 +372,6 @@ export class DrumHitAnalyzer {
         for (let i = offset; i < offset + toConsume; i++) {
           const f = filtered[i];
           this.shortWindowSumSq += f * f;
-          const absRaw = Math.abs(frame[i]);
-          if (absRaw > this.shortWindowPeakRaw) {
-            this.shortWindowPeakRaw = absRaw;
-          }
         }
 
         this.shortWindowCount += toConsume;
@@ -380,9 +379,7 @@ export class DrumHitAnalyzer {
 
         if (this.shortWindowCount >= this.transientSubblockSamples) {
           const chunkRms = Math.sqrt(this.shortWindowSumSq / this.shortWindowCount);
-          const chunkPeak = this.shortWindowPeakRaw;
           this.shortWindowSumSq = 0;
-          this.shortWindowPeakRaw = 0;
           this.shortWindowCount = 0;
 
           const gateLinear = dbToLinear(this.gateThresholdDb);
@@ -406,7 +403,8 @@ export class DrumHitAnalyzer {
               this.state = 'settling';
               this.settleRemaining = this.settleSamples;
               this.captureIndex = 0;
-              this.hitPeakRaw = chunkPeak;
+              this.hitPeakRaw = 0;
+              this.captureClippedSamples = 0;
               this.triggerNoiseFloorRms = this.noiseFloorRms;
             } else {
               // Only pull noiseFloor upward if signal is NOT a decaying ring-out tail above gate
@@ -426,18 +424,15 @@ export class DrumHitAnalyzer {
           }
         }
       } else if (this.state === 'settling') {
+        // Ignore initial stick-attack transient peaks during settling so brief acoustic attack clicks do not trigger false clipping
         const toConsume = Math.min(this.settleRemaining, length - offset);
-        for (let i = offset; i < offset + toConsume; i++) {
-          const absRaw = Math.abs(frame[i]);
-          if (absRaw > this.hitPeakRaw) {
-            this.hitPeakRaw = absRaw;
-          }
-        }
         this.settleRemaining -= toConsume;
         offset += toConsume;
 
         if (this.settleRemaining <= 0) {
           this.state = 'capturing';
+          this.hitPeakRaw = 0;
+          this.captureClippedSamples = 0;
         }
       } else if (this.state === 'capturing') {
         const needed = this.analysisWindowSamples - this.captureIndex;
@@ -450,6 +445,9 @@ export class DrumHitAnalyzer {
           if (absRaw > this.hitPeakRaw) {
             this.hitPeakRaw = absRaw;
           }
+          if (absRaw >= CAPTURE_CLIP_SAMPLE_THRESHOLD) {
+            this.captureClippedSamples++;
+          }
         }
 
         this.captureIndex += toCopy;
@@ -460,8 +458,8 @@ export class DrumHitAnalyzer {
           this.state = 'cooldown';
           this.cooldownRemaining = this.cooldownSamples;
           this.captureIndex = 0;
+          this.captureClippedSamples = 0;
           this.shortWindowSumSq = 0;
-          this.shortWindowPeakRaw = 0;
           this.shortWindowCount = 0;
         }
       } else {
@@ -490,7 +488,6 @@ export class DrumHitAnalyzer {
             this.shortWindowSumSq = 0;
             this.shortWindowCount = 0;
           }
-          this.shortWindowPeakRaw = 0;
           this.state = 'idle';
         }
       }
@@ -524,7 +521,11 @@ export class DrumHitAnalyzer {
     const analysisRms = Math.sqrt(sumSq / this.analysisWindowSamples);
     const rmsDb = linearToDb(analysisRms);
 
-    if (this.hitPeakRaw >= CLIPPING_PEAK_THRESHOLD) {
+    const minClippedSamples = Math.max(
+      MIN_CAPTURE_CLIP_SAMPLES,
+      Math.round(this.analysisWindowSamples * CAPTURE_CLIP_RATIO_THRESHOLD),
+    );
+    if (this.captureClippedSamples >= minClippedSamples) {
       return {
         status: 'clipped',
         measuredHz: null,

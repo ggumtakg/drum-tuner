@@ -3,6 +3,7 @@ import {
   CascadedBandpassFilter,
   DrumHitAnalyzer,
   NOTE_NAMES,
+  analyzeDrumAudio,
   computeBandpassRange,
   detectDrumPitch,
   evaluateTuning,
@@ -447,8 +448,8 @@ describe('DrumHitAnalyzer', () => {
     });
   });
 
-  it('flags clipped signals and rejects random broadband noise spikes as low-confidence', () => {
-    // Clipped signal test
+  it('flags sustained resonance clipping and rejects random broadband noise spikes as low-confidence', () => {
+    // Sustained resonance clipping test (saturates >= 0.5% of the 140ms capturing window)
     const clipAnalyzer = new DrumHitAnalyzer({
       sampleRate: SAMPLE_RATE,
       targetHz: 120,
@@ -458,9 +459,13 @@ describe('DrumHitAnalyzer', () => {
     });
 
     const preRoll = new Float32Array(Math.round(0.1 * SAMPLE_RATE));
-    const clippedHit = synthesizeDrumHit({ fundamentalHz: 120, amplitude: 0.95 });
+    const clippedHit = synthesizeDrumHit({
+      fundamentalHz: 120,
+      amplitude: 1.0,
+      decaySec: 0.28,
+    });
     for (let i = 0; i < clippedHit.length; i++) {
-      clippedHit[i] = Math.max(-1, Math.min(1, clippedHit[i] * 1.4));
+      clippedHit[i] = Math.max(-1, Math.min(1, clippedHit[i] * 2.2));
     }
     const clipBuffer = new Float32Array(preRoll.length + clippedHit.length);
     clipBuffer.set(preRoll, 0);
@@ -470,6 +475,7 @@ describe('DrumHitAnalyzer', () => {
     expect(clipRun.hits).toHaveLength(1);
     expect(clipRun.hits[0].status).toBe('clipped');
     expect(clipRun.hits[0].measuredHz).toBeNull();
+    expect(clipRun.hits[0].peak).toBeGreaterThanOrEqual(0.985);
 
     // Random noise spike test (broadband unpitched burst, not a drum tone)
     const spikeAnalyzer = new DrumHitAnalyzer({
@@ -488,6 +494,39 @@ describe('DrumHitAnalyzer', () => {
     const spikeRun = feedSignalInFrames(spikeAnalyzer, spikeBuffer);
     expect(spikeRun.hits).toHaveLength(1);
     expect(spikeRun.hits[0].status).toBe('low-confidence');
+  });
+
+  it('does not falsely flag clipping when only the initial 5ms stick attack clips to 1.0', () => {
+    const analyzer = new DrumHitAnalyzer({
+      sampleRate: SAMPLE_RATE,
+      targetHz: 135,
+      gateThresholdDb: -36,
+      targetFilterEnabled: true,
+      targetFilterSpanPct: 40,
+    });
+
+    const preRoll = new Float32Array(Math.round(0.1 * SAMPLE_RATE));
+    const hit = synthesizeDrumHit({
+      fundamentalHz: 135,
+      amplitude: 0.42,
+      clickAmplitude: 0.15,
+    });
+    // Saturate ONLY the initial 5ms stick attack to ±1.0 while the resonance body stays clean
+    const attackClipSamples = Math.round(0.005 * SAMPLE_RATE);
+    for (let i = 0; i < attackClipSamples; i++) {
+      hit[i] = i % 2 === 0 ? 1.0 : -1.0;
+    }
+
+    const combined = new Float32Array(preRoll.length + hit.length);
+    combined.set(preRoll, 0);
+    combined.set(hit, preRoll.length);
+
+    const { hits } = feedSignalInFrames(analyzer, combined);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].status).toBe('valid');
+    expect(hits[0].measuredHz).not.toBeNull();
+    expect(Math.abs(hits[0].measuredHz! - 135)).toBeLessThanOrEqual(0.8);
+    expect(hits[0].peak).toBeLessThan(0.985);
   });
 
   it('calibrates with P95 on intermittent speech bursts and blocks conversational false triggers', () => {
@@ -729,6 +768,114 @@ describe('DrumHitAnalyzer', () => {
     expect(afterClear.noiseFloorDb).toBeCloseTo(beforeClear.noiseFloorDb, 5);
     expect(afterClear.noiseFloorDb).toBeGreaterThan(-46);
     expect(afterClear.gateThresholdDb).toBe(calibratedGateDb);
+  });
+});
+
+function synthesizeSnareWithWires(options: {
+  fundamentalHz: number;
+  amplitude?: number;
+  wireAmplitude?: number;
+  seed?: number;
+}): Float32Array {
+  const body = synthesizeDrumHit({
+    fundamentalHz: options.fundamentalHz,
+    amplitude: options.amplitude ?? 0.45,
+    decaySec: 0.14,
+    durationSec: 0.3,
+    seed: options.seed ?? 3001,
+  });
+  const wireFilter = new CascadedBandpassFilter(SAMPLE_RATE, 2200, 6800);
+  const rawNoise = generateNoise(body.length, options.wireAmplitude ?? 0.35, (options.seed ?? 3001) + 7);
+  const wireNoise = wireFilter.processBlock(rawNoise);
+
+  const out = new Float32Array(body.length);
+  for (let i = 0; i < body.length; i++) {
+    const t = i / SAMPLE_RATE;
+    const wireEnv = Math.exp(-t / 0.11);
+    out[i] = body[i] + wireNoise[i] * wireEnv;
+  }
+  return out;
+}
+
+describe('analyzeDrumAudio', () => {
+  it('detects and clusters kick (60 Hz), tom (120 Hz), and snare (200 Hz + wires) accurately', () => {
+    const totalSec = 5.2;
+    const track = new Float32Array(Math.round(totalSec * SAMPLE_RATE));
+
+    const events: Array<{ timeSec: number; signal: Float32Array }> = [
+      { timeSec: 0.3, signal: synthesizeDrumHit({ fundamentalHz: 60, amplitude: 0.55, decaySec: 0.2, seed: 11 }) },
+      { timeSec: 0.9, signal: synthesizeSnareWithWires({ fundamentalHz: 200, seed: 21 }) },
+      { timeSec: 1.5, signal: synthesizeDrumHit({ fundamentalHz: 120, amplitude: 0.5, decaySec: 0.18, seed: 31 }) },
+      { timeSec: 2.1, signal: synthesizeDrumHit({ fundamentalHz: 60.2, amplitude: 0.55, decaySec: 0.2, seed: 12 }) },
+      { timeSec: 2.7, signal: synthesizeSnareWithWires({ fundamentalHz: 199.5, seed: 22 }) },
+      { timeSec: 3.3, signal: synthesizeDrumHit({ fundamentalHz: 120.4, amplitude: 0.5, decaySec: 0.18, seed: 32 }) },
+      { timeSec: 3.9, signal: synthesizeDrumHit({ fundamentalHz: 59.8, amplitude: 0.55, decaySec: 0.2, seed: 13 }) },
+      { timeSec: 4.5, signal: synthesizeSnareWithWires({ fundamentalHz: 200.5, seed: 23 }) },
+    ];
+
+    for (const ev of events) {
+      const start = Math.round(ev.timeSec * SAMPLE_RATE);
+      for (let i = 0; i < ev.signal.length && start + i < track.length; i++) {
+        track[start + i] += ev.signal[i];
+      }
+    }
+
+    const result = analyzeDrumAudio(track, SAMPLE_RATE);
+
+    expect(result.hasStrongAccompaniment).toBe(false);
+    expect(result.accompanimentNotice).toBeNull();
+    expect(result.totalOnsets).toBe(8);
+    expect(result.validHitCount).toBe(8);
+    expect(result.candidates).toHaveLength(3);
+
+    const kick = result.candidates.find((c) => c.drumType === 'kick');
+    const tom = result.candidates.find((c) => c.drumType === 'tom');
+    const snare = result.candidates.find((c) => c.drumType === 'snare');
+
+    expect(kick).toBeDefined();
+    expect(tom).toBeDefined();
+    expect(snare).toBeDefined();
+
+    expect(Math.abs(kick!.estimatedHz - 60)).toBeLessThanOrEqual(1.0);
+    expect(kick!.hitCount).toBe(3);
+
+    expect(Math.abs(tom!.estimatedHz - 120)).toBeLessThanOrEqual(1.0);
+    expect(tom!.hitCount).toBe(2);
+
+    expect(Math.abs(snare!.estimatedHz - 200)).toBeLessThanOrEqual(1.5);
+    expect(snare!.hitCount).toBe(3);
+    expect(snare!.suggestedBatterHz).toBeGreaterThanOrEqual(240);
+    expect(snare!.suggestedResoHz).toBeGreaterThan(snare!.suggestedBatterHz!);
+  });
+
+  it('flags hasStrongAccompaniment with honest notice when continuous band accompaniment is present', () => {
+    const totalSec = 4.0;
+    const accompaniment = synthesizeBandAndSpeechBackground(totalSec, 999);
+    const mixed = new Float32Array(accompaniment.length);
+    for (let i = 0; i < accompaniment.length; i++) {
+      mixed[i] = accompaniment[i] * 2.2;
+    }
+
+    const hits: Array<{ timeSec: number; signal: Float32Array }> = [
+      { timeSec: 0.4, signal: synthesizeDrumHit({ fundamentalHz: 60, amplitude: 0.6, seed: 41 }) },
+      { timeSec: 1.3, signal: synthesizeSnareWithWires({ fundamentalHz: 200, amplitude: 0.55, seed: 42 }) },
+      { timeSec: 2.2, signal: synthesizeDrumHit({ fundamentalHz: 60, amplitude: 0.6, seed: 43 }) },
+      { timeSec: 3.1, signal: synthesizeSnareWithWires({ fundamentalHz: 200, amplitude: 0.55, seed: 44 }) },
+    ];
+
+    for (const h of hits) {
+      const start = Math.round(h.timeSec * SAMPLE_RATE);
+      for (let i = 0; i < h.signal.length && start + i < mixed.length; i++) {
+        mixed[start + i] += h.signal[i];
+      }
+    }
+
+    const result = analyzeDrumAudio(mixed, SAMPLE_RATE);
+
+    expect(result.hasStrongAccompaniment).toBe(true);
+    expect(result.accompanimentNotice).toContain('반주 또는 배경 소음이 강해');
+    expect(result.validHitCount).toBeGreaterThanOrEqual(2);
+    expect(result.candidates.length).toBeGreaterThanOrEqual(1);
   });
 });
 

@@ -1,25 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DrumSoundSimulator,
+  type DrumHitSimParams,
+  type SnareWireTension,
+} from './audio/drumSimulator.ts';
+import {
   MicEngine,
   type MicEngineError,
   type MicEngineStatus,
 } from './audio/micEngine.ts';
 import { TonePlayer } from './audio/tonePlayer.ts';
+import { AnalyzeTab } from './components/AnalyzeTab.tsx';
 import { BottomNav, type AppTab } from './components/BottomNav.tsx';
 import { InputMeter } from './components/InputMeter.tsx';
 import { KitsTab } from './components/KitsTab.tsx';
 import { KitStepBar } from './components/KitStepBar.tsx';
 import { NoiseSettingsPanel } from './components/NoiseSettingsPanel.tsx';
-import { PresetsTab } from './components/PresetsTab.tsx';
-import { TargetHeader } from './components/TargetHeader.tsx';
+import { PresetsTab, type PresetFormPayload } from './components/PresetsTab.tsx';
+import {
+  TargetHeader,
+  type QuickSavePresetPayload,
+} from './components/TargetHeader.tsx';
 import { TuningGauge, type HitNoticeKind } from './components/TuningGauge.tsx';
 import {
   evaluateTuning,
   frequencyToNote,
+  type DetectedDrumCandidate,
   type DrumHitResult,
   type FrameAnalysisResult,
 } from './dsp/index.ts';
 import {
+  MAX_TARGET_HZ,
+  MIN_TARGET_HZ,
   addKit,
   addPreset,
   deleteKit,
@@ -30,8 +42,10 @@ import {
   updateLastSelection,
   updatePreset,
   updateSettings,
+  type DrumHeadSide,
   type DrumKit,
   type DrumPreset,
+  type DrumType,
   type PersistedState,
   type TunerSettings,
 } from './storage/tunerStore.ts';
@@ -55,12 +69,24 @@ function getErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : '입력 값을 확인해 주세요.';
 }
 
+function suggestDualResoHz(batterHz: number, drumType: DrumType): number {
+  const ratio = drumType === 'snare' ? 1.45 : 1.2;
+  const clamped = Math.max(MIN_TARGET_HZ, Math.min(MAX_TARGET_HZ, batterHz * ratio));
+  return Math.round(clamped);
+}
+
 export function App() {
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [activeTab, setActiveTab] = useState<AppTab>('tuner');
 
-  // Temporary Hz override when nudging frequency inside kit mode without mutating the preset
+  // Temporary Hz overrides when nudging frequency inside kit mode without mutating the preset
   const [kitTempTargetHz, setKitTempTargetHz] = useState<number | null>(null);
+  const [kitTempResoHz, setKitTempResoHz] = useState<number | null>(null);
+
+  // Ephemeral drum hit simulator controls
+  const [wireTension, setWireTension] = useState<SnareWireTension>('medium');
+  const [snareWiresOverride, setSnareWiresOverride] = useState<boolean | null>(null);
+  const [simError, setSimError] = useState<string | null>(null);
 
   // Ephemeral session state for tuner feedback and kit completion checkmarks
   const [heldHit, setHeldHit] = useState<DrumHitResult | null>(null);
@@ -121,15 +147,52 @@ export function App() {
 
   const activePreset = isKitMode ? activeKitPreset : activeSinglePreset;
 
-  const activeTargetHz = isKitMode
+  const activeBatterHz = isKitMode
     ? (kitTempTargetHz ?? activeKitPreset?.targetHz ?? state.lastSelection.manualTargetHz)
     : (activeSinglePreset?.targetHz ?? state.lastSelection.manualTargetHz);
 
-  const isTemporaryOverride =
+  const activeResoHz = isKitMode
+    ? (kitTempResoHz !== null ? kitTempResoHz : (activeKitPreset?.resoHz ?? null))
+    : activeSinglePreset
+      ? (activeSinglePreset.resoHz ?? null)
+      : state.lastSelection.manualResoHz;
+
+  const isDualHead = activeResoHz !== null;
+  const activeHead: DrumHeadSide =
+    isDualHead && state.lastSelection.activeHead === 'reso' ? 'reso' : 'batter';
+
+  const activeTargetHz =
+    activeHead === 'reso' && activeResoHz !== null ? activeResoHz : activeBatterHz;
+
+  const activeDrumType: DrumType = isKitMode
+    ? (activeKitPreset?.drumType ?? 'generic')
+    : activeSinglePreset
+      ? (activeSinglePreset.drumType ?? 'generic')
+      : state.lastSelection.manualDrumType;
+
+  const baseSnareWires: boolean = isKitMode
+    ? (activeKitPreset?.snareWires ?? activeDrumType === 'snare')
+    : activeSinglePreset
+      ? (activeSinglePreset.snareWires ?? activeDrumType === 'snare')
+      : state.lastSelection.manualSnareWires;
+
+  const activeSnareWires =
+    snareWiresOverride !== null ? snareWiresOverride : baseSnareWires;
+
+  const isBatterOverridden =
     isKitMode &&
     kitTempTargetHz !== null &&
     activeKitPreset !== null &&
     Math.abs(kitTempTargetHz - activeKitPreset.targetHz) >= 0.05;
+
+  const isResoOverridden =
+    isKitMode &&
+    kitTempResoHz !== null &&
+    activeKitPreset !== null &&
+    activeKitPreset.resoHz != null &&
+    Math.abs(kitTempResoHz - activeKitPreset.resoHz) >= 0.05;
+
+  const isTemporaryOverride = isBatterOverridden || isResoOverridden;
 
   // Keep latest tuning context accessible to audio callbacks without recreating the engine
   const tuningContextRef = useRef<ActiveTuningContext>({
@@ -151,6 +214,7 @@ export function App() {
   const lastMeterUpdateRef = useRef<number>(0);
   const micEngineRef = useRef<MicEngine | null>(null);
   const tonePlayerRef = useRef<TonePlayer | null>(null);
+  const drumSimulatorRef = useRef<DrumSoundSimulator | null>(null);
 
   const handleAudioFrame = useCallback((frame: FrameAnalysisResult) => {
     const now = performance.now();
@@ -266,12 +330,35 @@ export function App() {
     };
   }, []);
 
+  // Initialize DrumSoundSimulator once and clean up completely on unmount
+  useEffect(() => {
+    const simulator = new DrumSoundSimulator();
+    drumSimulatorRef.current = simulator;
+
+    return () => {
+      simulator.dispose();
+      drumSimulatorRef.current = null;
+    };
+  }, []);
+
   // Update reference tone frequency in real time without stopping playback
   useEffect(() => {
     if (tonePlayerRef.current?.isPlaying()) {
       tonePlayerRef.current.setFrequency(activeTargetHz);
     }
   }, [activeTargetHz]);
+
+  const playSimulatedHit = useCallback(async (params: DrumHitSimParams) => {
+    const simulator = drumSimulatorRef.current;
+    if (!simulator) {
+      return;
+    }
+    setSimError(null);
+    const played = await simulator.playHit(params);
+    if (!played) {
+      setSimError('이 브라우저에서는 타격 미리듣기를 재생할 수 없습니다.');
+    }
+  }, []);
 
   const handleToggleTone = useCallback(async () => {
     const player = tonePlayerRef.current;
@@ -317,6 +404,13 @@ export function App() {
     setHeldHit(null);
     setHitNotice(null);
     micEngineRef.current?.clearCapture();
+  }, []);
+
+  const clearTransientDrumOverrides = useCallback(() => {
+    setKitTempTargetHz(null);
+    setKitTempResoHz(null);
+    setSnareWiresOverride(null);
+    setSimError(null);
   }, []);
 
   const handleToggleMic = useCallback(async () => {
@@ -379,9 +473,37 @@ export function App() {
     });
   }, []);
 
-  // Target frequency changes in Tuner tab
+  // Target frequency changes in Tuner tab (applies to whichever head is currently active)
   const handleChangeTargetHz = useCallback(
     (nextHz: number) => {
+      if (activeHead === 'reso' && isDualHead) {
+        if (isKitMode && activeKitPreset) {
+          if (
+            activeKitPreset.resoHz != null &&
+            Math.abs(nextHz - activeKitPreset.resoHz) < 0.05
+          ) {
+            setKitTempResoHz(null);
+          } else {
+            setKitTempResoHz(nextHz);
+          }
+          return;
+        }
+
+        setSnareWiresOverride(null);
+        setState((prev) =>
+          updateLastSelection(prev, {
+            mode: 'single',
+            activePresetId: null,
+            manualTargetHz: activeBatterHz,
+            manualResoHz: nextHz,
+            manualDrumType: activeDrumType,
+            manualSnareWires: activeSnareWires,
+            activeHead: 'reso',
+          }),
+        );
+        return;
+      }
+
       if (isKitMode && activeKitPreset) {
         if (Math.abs(nextHz - activeKitPreset.targetHz) < 0.05) {
           setKitTempTargetHz(null);
@@ -391,29 +513,133 @@ export function App() {
         return;
       }
 
+      setSnareWiresOverride(null);
       setState((prev) =>
         updateLastSelection(prev, {
           mode: 'single',
           activePresetId: null,
           manualTargetHz: nextHz,
+          manualResoHz: activeResoHz,
+          manualDrumType: activeDrumType,
+          manualSnareWires: activeSnareWires,
+          activeHead: 'batter',
         }),
       );
     },
-    [isKitMode, activeKitPreset],
+    [
+      activeHead,
+      isDualHead,
+      isKitMode,
+      activeKitPreset,
+      activeBatterHz,
+      activeResoHz,
+      activeDrumType,
+      activeSnareWires,
+    ],
   );
+
+  const handleChangeActiveHead = useCallback(
+    (nextHead: DrumHeadSide) => {
+      if (!isDualHead || nextHead === activeHead) {
+        return;
+      }
+      clearMeasurement();
+      setState((prev) => updateLastSelection(prev, { activeHead: nextHead }));
+    },
+    [isDualHead, activeHead, clearMeasurement],
+  );
+
+  const handleToggleDualHead = useCallback(() => {
+    if (isKitMode) {
+      return;
+    }
+    clearMeasurement();
+    setSnareWiresOverride(null);
+    if (isDualHead) {
+      setState((prev) =>
+        updateLastSelection(prev, {
+          mode: 'single',
+          activePresetId: null,
+          manualTargetHz: activeBatterHz,
+          manualResoHz: null,
+          manualDrumType: activeDrumType,
+          manualSnareWires: activeSnareWires,
+          activeHead: 'batter',
+        }),
+      );
+      return;
+    }
+    const nextResoHz = suggestDualResoHz(activeBatterHz, activeDrumType);
+    setState((prev) =>
+      updateLastSelection(prev, {
+        mode: 'single',
+        activePresetId: null,
+        manualTargetHz: activeBatterHz,
+        manualResoHz: nextResoHz,
+        manualDrumType: activeDrumType,
+        manualSnareWires: activeSnareWires,
+        activeHead: 'batter',
+      }),
+    );
+  }, [
+    isKitMode,
+    isDualHead,
+    activeBatterHz,
+    activeDrumType,
+    activeSnareWires,
+    clearMeasurement,
+  ]);
+
+  const handleToggleSnareWires = useCallback(() => {
+    const nextWires = !activeSnareWires;
+    if (!isKitMode && activeSinglePreset === null) {
+      setSnareWiresOverride(null);
+      setState((prev) => updateLastSelection(prev, { manualSnareWires: nextWires }));
+      return;
+    }
+    setSnareWiresOverride(nextWires === baseSnareWires ? null : nextWires);
+  }, [activeSnareWires, isKitMode, activeSinglePreset, baseSnareWires]);
+
+  const handlePlayCurrentHitPreview = useCallback(() => {
+    void playSimulatedHit({
+      batterHz: activeBatterHz,
+      resoHz: activeResoHz,
+      drumType: activeDrumType,
+      snareWires: activeSnareWires,
+      wireTension,
+    });
+  }, [
+    playSimulatedHit,
+    activeBatterHz,
+    activeResoHz,
+    activeDrumType,
+    activeSnareWires,
+    wireTension,
+  ]);
 
   // Quick-save preset from Tuner tab
   const handleQuickSavePreset = useCallback(
-    (name: string, targetHz: number): string | null => {
+    (payload: QuickSavePresetPayload): string | null => {
       try {
-        const nextWithPreset = addPreset(state, { name, targetHz });
+        const nextWithPreset = addPreset(state, {
+          name: payload.name,
+          targetHz: payload.targetHz,
+          resoHz: payload.resoHz,
+          drumType: payload.drumType,
+          snareWires: payload.snareWires,
+        });
         const created = nextWithPreset.presets[nextWithPreset.presets.length - 1];
         if (!isKitMode && created) {
+          setSnareWiresOverride(null);
           setState(
             updateLastSelection(nextWithPreset, {
               mode: 'single',
               activePresetId: created.id,
               manualTargetHz: created.targetHz,
+              manualResoHz: created.resoHz ?? null,
+              manualDrumType: created.drumType ?? 'generic',
+              manualSnareWires: created.snareWires ?? false,
+              activeHead: created.resoHz != null ? activeHead : 'batter',
             }),
           );
         } else {
@@ -424,7 +650,7 @@ export function App() {
         return getErrorMessage(err);
       }
     },
-    [state, isKitMode],
+    [state, isKitMode, activeHead],
   );
 
   // Kit navigation
@@ -435,7 +661,7 @@ export function App() {
       }
       const clamped = Math.max(0, Math.min(activeKitPresets.length - 1, index));
       const nextPreset = activeKitPresets[clamped];
-      setKitTempTargetHz(null);
+      clearTransientDrumOverrides();
       clearMeasurement();
       setState((prev) =>
         updateLastSelection(prev, {
@@ -444,30 +670,52 @@ export function App() {
           activeKitIndex: clamped,
           activePresetId: nextPreset.id,
           manualTargetHz: nextPreset.targetHz,
+          manualResoHz: nextPreset.resoHz ?? null,
+          manualDrumType: nextPreset.drumType ?? 'generic',
+          manualSnareWires: nextPreset.snareWires ?? false,
+          activeHead: 'batter',
         }),
       );
     },
-    [activeKit, activeKitPresets, clearMeasurement],
+    [activeKit, activeKitPresets, clearTransientDrumOverrides, clearMeasurement],
   );
 
   const handleExitKitMode = useCallback(() => {
     const keepPresetId = !isTemporaryOverride && activeKitPreset ? activeKitPreset.id : null;
-    const keepHz = activeTargetHz;
-    setKitTempTargetHz(null);
+    clearTransientDrumOverrides();
     setState((prev) =>
       updateLastSelection(prev, {
         mode: 'single',
         activePresetId: keepPresetId,
-        manualTargetHz: keepHz,
+        manualTargetHz: activeBatterHz,
+        manualResoHz: activeResoHz,
+        manualDrumType: activeDrumType,
+        manualSnareWires: activeSnareWires,
+        activeHead,
       }),
     );
-  }, [isTemporaryOverride, activeKitPreset, activeTargetHz]);
+  }, [
+    isTemporaryOverride,
+    activeKitPreset,
+    activeBatterHz,
+    activeResoHz,
+    activeDrumType,
+    activeSnareWires,
+    activeHead,
+    clearTransientDrumOverrides,
+  ]);
 
   // Preset CRUD
   const handleAddPreset = useCallback(
-    (name: string, targetHz: number): string | null => {
+    (payload: PresetFormPayload): string | null => {
       try {
-        const next = addPreset(state, { name, targetHz });
+        const next = addPreset(state, {
+          name: payload.name,
+          targetHz: payload.targetHz,
+          resoHz: payload.resoHz,
+          drumType: payload.drumType,
+          snareWires: payload.snareWires,
+        });
         setState(next);
         return null;
       } catch (err) {
@@ -478,11 +726,17 @@ export function App() {
   );
 
   const handleUpdatePreset = useCallback(
-    (id: string, name: string, targetHz: number): string | null => {
+    (id: string, payload: PresetFormPayload): string | null => {
       try {
-        const next = updatePreset(state, id, { name, targetHz });
+        const next = updatePreset(state, id, {
+          name: payload.name,
+          targetHz: payload.targetHz,
+          resoHz: payload.resoHz,
+          drumType: payload.drumType,
+          snareWires: payload.snareWires,
+        });
         setState(next);
-        setKitTempTargetHz(null);
+        clearTransientDrumOverrides();
         // Clear session tuned checkmarks for this preset since its target may have changed
         setTunedPresetIds((prev) => {
           let changed = false;
@@ -501,28 +755,35 @@ export function App() {
         return getErrorMessage(err);
       }
     },
-    [state],
+    [state, clearTransientDrumOverrides],
   );
 
-  const handleDeletePreset = useCallback((id: string) => {
-    setKitTempTargetHz(null);
-    setState((prev) => deletePreset(prev, id));
-  }, []);
+  const handleDeletePreset = useCallback(
+    (id: string) => {
+      clearTransientDrumOverrides();
+      setState((prev) => deletePreset(prev, id));
+    },
+    [clearTransientDrumOverrides],
+  );
 
   const handleSelectPreset = useCallback(
     (preset: DrumPreset) => {
-      setKitTempTargetHz(null);
+      clearTransientDrumOverrides();
       clearMeasurement();
       setState((prev) =>
         updateLastSelection(prev, {
           mode: 'single',
           activePresetId: preset.id,
           manualTargetHz: preset.targetHz,
+          manualResoHz: preset.resoHz ?? null,
+          manualDrumType: preset.drumType ?? 'generic',
+          manualSnareWires: preset.snareWires ?? false,
+          activeHead: 'batter',
         }),
       );
       setActiveTab('tuner');
     },
-    [clearMeasurement],
+    [clearTransientDrumOverrides, clearMeasurement],
   );
 
   // Kit CRUD
@@ -564,22 +825,25 @@ export function App() {
     [state],
   );
 
-  const handleDeleteKit = useCallback((id: string) => {
-    setKitTempTargetHz(null);
-    setState((prev) => deleteKit(prev, id));
-    setTunedPresetIds((prev) => {
-      let changed = false;
-      const updated = new Set<string>();
-      for (const key of prev) {
-        if (key.startsWith(`${id}:`)) {
-          changed = true;
-        } else {
-          updated.add(key);
+  const handleDeleteKit = useCallback(
+    (id: string) => {
+      clearTransientDrumOverrides();
+      setState((prev) => deleteKit(prev, id));
+      setTunedPresetIds((prev) => {
+        let changed = false;
+        const updated = new Set<string>();
+        for (const key of prev) {
+          if (key.startsWith(`${id}:`)) {
+            changed = true;
+          } else {
+            updated.add(key);
+          }
         }
-      }
-      return changed ? updated : prev;
-    });
-  }, []);
+        return changed ? updated : prev;
+      });
+    },
+    [clearTransientDrumOverrides],
+  );
 
   const handleStartKitTuning = useCallback(
     (kit: DrumKit) => {
@@ -588,7 +852,7 @@ export function App() {
         return;
       }
       const firstPreset = presetMap.get(firstPresetId)!;
-      setKitTempTargetHz(null);
+      clearTransientDrumOverrides();
       clearMeasurement();
       setState((prev) =>
         updateLastSelection(prev, {
@@ -597,11 +861,83 @@ export function App() {
           activeKitIndex: 0,
           activePresetId: firstPreset.id,
           manualTargetHz: firstPreset.targetHz,
+          manualResoHz: firstPreset.resoHz ?? null,
+          manualDrumType: firstPreset.drumType ?? 'generic',
+          manualSnareWires: firstPreset.snareWires ?? false,
+          activeHead: 'batter',
         }),
       );
       setActiveTab('tuner');
     },
-    [presetMap, clearMeasurement],
+    [presetMap, clearTransientDrumOverrides, clearMeasurement],
+  );
+
+  // Audio analysis tab actions
+  const handlePreviewCandidate = useCallback(
+    (candidate: DetectedDrumCandidate) => {
+      const isSnare = candidate.drumType === 'snare';
+      void playSimulatedHit({
+        batterHz: isSnare
+          ? (candidate.suggestedBatterHz ?? candidate.estimatedHz)
+          : candidate.estimatedHz,
+        resoHz: isSnare ? (candidate.suggestedResoHz ?? null) : null,
+        drumType: candidate.drumType,
+        snareWires: isSnare,
+        wireTension: 'medium',
+      });
+    },
+    [playSimulatedHit],
+  );
+
+  const handleApplyCandidateToTuner = useCallback(
+    (candidate: DetectedDrumCandidate) => {
+      const isSnare = candidate.drumType === 'snare';
+      const batterHz = isSnare
+        ? (candidate.suggestedBatterHz ?? candidate.estimatedHz)
+        : candidate.estimatedHz;
+      const resoHz = isSnare ? (candidate.suggestedResoHz ?? null) : null;
+
+      clearTransientDrumOverrides();
+      clearMeasurement();
+      setState((prev) =>
+        updateLastSelection(prev, {
+          mode: 'single',
+          activePresetId: null,
+          manualTargetHz: batterHz,
+          manualResoHz: resoHz,
+          manualDrumType: candidate.drumType,
+          manualSnareWires: isSnare,
+          activeHead: 'batter',
+        }),
+      );
+      setActiveTab('tuner');
+    },
+    [clearTransientDrumOverrides, clearMeasurement],
+  );
+
+  const handleSaveCandidatePreset = useCallback(
+    (candidate: DetectedDrumCandidate): string | null => {
+      const isSnare = candidate.drumType === 'snare';
+      const batterHz = isSnare
+        ? (candidate.suggestedBatterHz ?? candidate.estimatedHz)
+        : candidate.estimatedHz;
+      const resoHz = isSnare ? (candidate.suggestedResoHz ?? null) : null;
+
+      try {
+        const next = addPreset(state, {
+          name: candidate.suggestedLabel,
+          targetHz: batterHz,
+          resoHz,
+          drumType: candidate.drumType,
+          snareWires: isSnare,
+        });
+        setState(next);
+        return null;
+      } catch (err) {
+        return getErrorMessage(err);
+      }
+    },
+    [state],
   );
 
   const activeTargetNote = frequencyToNote(activeTargetHz);
@@ -647,10 +983,22 @@ export function App() {
               mode={isKitMode ? 'kit' : 'single'}
               activePresetName={activePreset?.name ?? null}
               targetHz={activeTargetHz}
+              batterHz={activeBatterHz}
+              resoHz={activeResoHz}
+              activeHead={activeHead}
+              drumType={activeDrumType}
+              snareWires={activeSnareWires}
+              wireTension={wireTension}
               isTemporaryOverride={isTemporaryOverride}
               isTonePlaying={isTonePlaying}
               toneError={toneError}
+              simError={simError}
               onChangeTargetHz={handleChangeTargetHz}
+              onChangeActiveHead={handleChangeActiveHead}
+              onToggleDualHead={handleToggleDualHead}
+              onToggleSnareWires={handleToggleSnareWires}
+              onChangeWireTension={setWireTension}
+              onPlayHitPreview={handlePlayCurrentHitPreview}
               onQuickSavePreset={handleQuickSavePreset}
               onToggleTone={() => {
                 void handleToggleTone();
@@ -718,6 +1066,15 @@ export function App() {
             onUpdateKit={handleUpdateKit}
             onDeleteKit={handleDeleteKit}
             onStartKitTuning={handleStartKitTuning}
+          />
+        )}
+
+        {activeTab === 'analyze' && (
+          <AnalyzeTab
+            onPreviewCandidate={handlePreviewCandidate}
+            onApplyCandidateToTuner={handleApplyCandidateToTuner}
+            onSaveCandidatePreset={handleSaveCandidatePreset}
+            simError={simError}
           />
         )}
       </main>

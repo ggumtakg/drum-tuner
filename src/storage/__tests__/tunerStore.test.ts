@@ -33,15 +33,21 @@ describe('tunerStore', () => {
     const state = loadState(storage);
 
     expect(state.version).toBe(1);
-    expect(state.presets.map((p) => [p.name, p.targetHz])).toEqual([
-      ['킥', 60],
-      ['플로어탐', 90],
-      ['랙탐', 135],
-      ['스네어', 200],
+    expect(state.presets.map((p) => [p.name, p.targetHz, p.resoHz, p.drumType, p.snareWires])).toEqual([
+      ['킥', 60, null, 'kick', false],
+      ['플로어탐', 90, null, 'tom', false],
+      ['랙탐', 135, null, 'tom', false],
+      ['스네어', 230, 340, 'snare', true],
     ]);
     expect(state.kits).toHaveLength(1);
     expect(state.kits[0].name).toBe('기본 4기통 드럼셋');
     expect(state.kits[0].presetIds).toEqual(state.presets.map((p) => p.id));
+    expect(state.lastSelection).toMatchObject({
+      activeHead: 'batter',
+      manualResoHz: null,
+      manualDrumType: 'generic',
+      manualSnareWires: false,
+    });
     expect(state.settings).toEqual({
       toleranceHz: 1.0,
       gateThresholdDb: -36,
@@ -66,6 +72,9 @@ describe('tunerStore', () => {
       id: 'preset-tom2',
       name: '하이탐',
       targetHz: 162.3,
+      resoHz: null,
+      drumType: 'generic',
+      snareWires: false,
       updatedAt: 2000,
     });
 
@@ -79,6 +88,9 @@ describe('tunerStore', () => {
       id: 'preset-tom2',
       name: '스몰탐',
       targetHz: 165.8,
+      resoHz: null,
+      drumType: 'generic',
+      snareWires: false,
       updatedAt: 2100,
     });
 
@@ -236,5 +248,159 @@ describe('tunerStore', () => {
     expect(restored.lastSelection.mode).toBe('single');
     expect(restored.lastSelection.activePresetId).toBeNull();
     expect(restored.lastSelection.manualTargetHz).toBe(175);
+  });
+
+  it('loads legacy v1 JSON without resoHz/drumType/activeHead fields safely (100% backward compatible)', () => {
+    const legacyStorage = createMemoryStorage();
+    legacyStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        presets: [
+          { id: 'legacy-kick', name: '킥', targetHz: 58, updatedAt: 1000 },
+          { id: 'legacy-snare', name: '스네어', targetHz: 210, updatedAt: 1001 },
+        ],
+        kits: [
+          {
+            id: 'legacy-kit',
+            name: '구 드럼셋',
+            presetIds: ['legacy-kick', 'legacy-snare'],
+            updatedAt: 1002,
+          },
+        ],
+        settings: {
+          toleranceHz: 1.5,
+          gateThresholdDb: -32,
+          targetFilterEnabled: true,
+          targetFilterSpanPct: 35,
+        },
+        lastSelection: {
+          mode: 'kit',
+          activePresetId: 'legacy-kick',
+          activeKitId: 'legacy-kit',
+          activeKitIndex: 1,
+          manualTargetHz: 210,
+        },
+      }),
+    );
+
+    const state = loadState(legacyStorage);
+    expect(state.version).toBe(1);
+    expect(state.presets).toEqual([
+      {
+        id: 'legacy-kick',
+        name: '킥',
+        targetHz: 58,
+        resoHz: null,
+        drumType: 'generic',
+        snareWires: false,
+        updatedAt: 1000,
+      },
+      {
+        id: 'legacy-snare',
+        name: '스네어',
+        targetHz: 210,
+        resoHz: null,
+        drumType: 'generic',
+        snareWires: false,
+        updatedAt: 1001,
+      },
+    ]);
+    expect(state.lastSelection).toEqual({
+      mode: 'kit',
+      activePresetId: 'legacy-kick',
+      activeKitId: 'legacy-kit',
+      activeKitIndex: 1,
+      manualTargetHz: 210,
+      activeHead: 'batter',
+      manualResoHz: null,
+      manualDrumType: 'generic',
+      manualSnareWires: false,
+    });
+  });
+
+  it('supports dual-head presets, validates resoHz bounds, and clamps activeHead to batter on single-head targets', () => {
+    const storage = createMemoryStorage();
+    let state = loadState(storage);
+
+    // Reject out-of-range resoHz
+    expect(() =>
+      addPreset(state, { name: '잘못된 하피1', targetHz: 200, resoHz: 29.9 }),
+    ).toThrow();
+    expect(() =>
+      addPreset(state, { name: '잘못된 하피2', targetHz: 200, resoHz: 600.1 }),
+    ).toThrow();
+
+    // Add dual-head snare (snareWires defaults to true when drumType === 'snare')
+    state = addPreset(state, {
+      id: 'preset-brass-snare',
+      name: '브라스 스네어',
+      targetHz: 235.24,
+      resoHz: 352.66,
+      drumType: 'snare',
+      now: 6000,
+    });
+    expect(state.presets.find((p) => p.id === 'preset-brass-snare')).toEqual({
+      id: 'preset-brass-snare',
+      name: '브라스 스네어',
+      targetHz: 235.2,
+      resoHz: 352.7,
+      drumType: 'snare',
+      snareWires: true,
+      updatedAt: 6000,
+    });
+
+    // Select dual-head preset and switch activeHead to 'reso'
+    state = updateLastSelection(state, {
+      mode: 'single',
+      activePresetId: 'preset-brass-snare',
+      activeHead: 'reso',
+    });
+    expect(state.lastSelection.activeHead).toBe('reso');
+
+    // Persist and restore dual-head selection
+    expect(saveState(state, storage)).toBe(true);
+    expect(loadState(storage)).toEqual(state);
+
+    // Convert preset back to single-head (resoHz: null) -> activeHead must reset to 'batter'
+    state = updatePreset(state, 'preset-brass-snare', {
+      resoHz: null,
+      snareWires: false,
+      now: 6100,
+    });
+    expect(state.presets.find((p) => p.id === 'preset-brass-snare')?.resoHz).toBeNull();
+    expect(state.presets.find((p) => p.id === 'preset-brass-snare')?.snareWires).toBe(false);
+    expect(state.lastSelection.activeHead).toBe('batter');
+
+    // Kit mode: index 3 is default snare (dual-head) -> activeHead 'reso' allowed; index 0 is kick (single) -> resets to 'batter'
+    state = updateLastSelection(state, {
+      mode: 'kit',
+      activeKitId: 'kit-default-4pc',
+      activeKitIndex: 3,
+      activeHead: 'reso',
+    });
+    expect(state.lastSelection.activeHead).toBe('reso');
+
+    state = updateLastSelection(state, { activeKitIndex: 0 });
+    expect(state.lastSelection.activeHead).toBe('batter');
+
+    // Manual dual-head mode
+    state = updateLastSelection(state, {
+      mode: 'single',
+      activePresetId: null,
+      manualTargetHz: 225,
+      manualResoHz: 330.44,
+      manualDrumType: 'snare',
+      manualSnareWires: true,
+      activeHead: 'reso',
+    });
+    expect(state.lastSelection.activeHead).toBe('reso');
+    expect(state.lastSelection.manualResoHz).toBe(330.4);
+    expect(state.lastSelection.manualDrumType).toBe('snare');
+    expect(state.lastSelection.manualSnareWires).toBe(true);
+
+    // Clearing manualResoHz forces activeHead back to 'batter'
+    state = updateLastSelection(state, { manualResoHz: null });
+    expect(state.lastSelection.activeHead).toBe('batter');
   });
 });

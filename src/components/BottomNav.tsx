@@ -1,4 +1,4 @@
-export type AppTab = 'tuner' | 'presets' | 'kits';
+export type AppTab = 'tuner' | 'presets' | 'kits' | 'analyze';
 
 export interface BottomNavProps {
   activeTab: AppTab;
@@ -38,6 +38,7 @@ export function BottomNav({
         type="button"
         className={`nav-tab ${activeTab === 'presets' ? 'is-active' : ''}`}
         aria-current={activeTab === 'presets' ? 'page' : undefined}
+        aria-label={`프리셋 ${presetCount}개`}
         onClick={() => onSelectTab('presets')}
       >
         <span className="nav-icon-wrap" aria-hidden="true">
@@ -52,6 +53,7 @@ export function BottomNav({
         type="button"
         className={`nav-tab ${activeTab === 'kits' ? 'is-active' : ''}`}
         aria-current={activeTab === 'kits' ? 'page' : undefined}
+        aria-label={`드럼셋 ${kitCount}개`}
         onClick={() => onSelectTab('kits')}
       >
         <span className="nav-icon-wrap" aria-hidden="true">
@@ -63,6 +65,20 @@ export function BottomNav({
           </svg>
         </span>
         <span className="nav-label">드럼셋 ({kitCount})</span>
+      </button>
+
+      <button
+        type="button"
+        className={`nav-tab ${activeTab === 'analyze' ? 'is-active' : ''}`}
+        aria-current={activeTab === 'analyze' ? 'page' : undefined}
+        onClick={() => onSelectTab('analyze')}
+      >
+        <span className="nav-icon-wrap" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 12h2.5l2.5-6 3.5 12 3-8 2 2H21" />
+          </svg>
+        </span>
+        <span className="nav-label">분석</span>
       </button>
     </nav>
   );

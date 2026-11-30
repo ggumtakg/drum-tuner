@@ -58,7 +58,11 @@ export function KitStepBar({
                 {isTuned ? '✓' : index + 1}
               </span>
               <span className="kit-chip-name">{preset.name}</span>
-              <span className="kit-chip-hz">{preset.targetHz.toFixed(preset.targetHz % 1 === 0 ? 0 : 1)}Hz</span>
+              <span className="kit-chip-hz">
+                {preset.resoHz != null
+                  ? `${preset.targetHz.toFixed(preset.targetHz % 1 === 0 ? 0 : 1)}/${preset.resoHz.toFixed(preset.resoHz % 1 === 0 ? 0 : 1)}Hz`
+                  : `${preset.targetHz.toFixed(preset.targetHz % 1 === 0 ? 0 : 1)}Hz`}
+              </span>
             </button>
           );
         })}
