@@ -1030,7 +1030,175 @@ describe('analyzeDrumAudio', () => {
     expect(Math.abs(toms[0].estimatedHz - 125)).toBeLessThanOrEqual(2.0);
     expect(toms[0].hitCount).toBe(2);
   });
+
+  it('detects simultaneous kick (60 Hz) + crash cymbal strikes as 1 kick (4 hits) with zero snare false positives', () => {
+    const totalSec = 4.6;
+    const track = new Float32Array(Math.round(totalSec * SAMPLE_RATE));
+
+    const mixAt = (timeSec: number, signal: Float32Array) => {
+      const start = Math.round(timeSec * SAMPLE_RATE);
+      for (let i = 0; i < signal.length && start + i < track.length; i++) {
+        track[start + i] += signal[i];
+      }
+    };
+
+    const hitTimes = [0.3, 1.3, 2.3, 3.3];
+    hitTimes.forEach((timeSec, idx) => {
+      mixAt(
+        timeSec,
+        synthesizeDrumHit({
+          fundamentalHz: 60,
+          amplitude: 0.55,
+          decaySec: 0.18,
+          seed: 7001 + idx,
+        }),
+      );
+      mixAt(
+        timeSec,
+        synthesizeCymbalHit({
+          kind: 'crash',
+          amplitude: 0.52,
+          seed: 7101 + idx,
+        }),
+      );
+    });
+
+    const result = analyzeDrumAudio(track, SAMPLE_RATE);
+    const kicks = result.candidates.filter((c) => c.drumType === 'kick');
+    const snares = result.candidates.filter((c) => c.drumType === 'snare');
+
+    expect(kicks).toHaveLength(1);
+    expect(Math.abs(kicks[0].estimatedHz - 60)).toBeLessThanOrEqual(2.0);
+    expect(kicks[0].hitCount).toBe(4);
+    expect(snares).toHaveLength(0);
+    expect(result.candidates).toHaveLength(1);
+  });
+
+  it('detects simultaneous kick (60 Hz) + snare (200 Hz + wires) strikes as both 1 kick and 1 snare', () => {
+    const totalSec = 3.6;
+    const track = new Float32Array(Math.round(totalSec * SAMPLE_RATE));
+
+    const mixAt = (timeSec: number, signal: Float32Array) => {
+      const start = Math.round(timeSec * SAMPLE_RATE);
+      for (let i = 0; i < signal.length && start + i < track.length; i++) {
+        track[start + i] += signal[i];
+      }
+    };
+
+    const hitTimes = [0.35, 1.35, 2.35];
+    hitTimes.forEach((timeSec, idx) => {
+      mixAt(
+        timeSec,
+        synthesizeDrumHit({
+          fundamentalHz: 60,
+          amplitude: 0.55,
+          decaySec: 0.2,
+          seed: 7201 + idx,
+        }),
+      );
+      mixAt(
+        timeSec,
+        synthesizeSnareWithWires({
+          fundamentalHz: 200,
+          amplitude: 0.48,
+          wireAmplitude: 0.35,
+          seed: 7301 + idx,
+        }),
+      );
+    });
+
+    const result = analyzeDrumAudio(track, SAMPLE_RATE);
+    const kicks = result.candidates.filter((c) => c.drumType === 'kick');
+    const snares = result.candidates.filter((c) => c.drumType === 'snare');
+
+    expect(result.totalOnsets).toBe(3);
+    expect(kicks).toHaveLength(1);
+    expect(snares).toHaveLength(1);
+    expect(result.candidates).toHaveLength(2);
+
+    expect(Math.abs(kicks[0].estimatedHz - 60)).toBeLessThanOrEqual(2.0);
+    expect(kicks[0].hitCount).toBe(3);
+
+    expect(Math.abs(snares[0].estimatedHz - 200)).toBeLessThanOrEqual(3.0);
+    expect(snares[0].hitCount).toBe(3);
+  });
+
+  it('detects short muted rock kicks (decaySec=0.065s, 68 Hz -> 58 Hz pitch drop) accurately', () => {
+    const totalSec = 3.2;
+    const track = new Float32Array(Math.round(totalSec * SAMPLE_RATE));
+
+    const hitTimes = [0.35, 1.25, 2.15];
+    hitTimes.forEach((timeSec, idx) => {
+      const hit = synthesizePitchDropKick({
+        startHz: 68,
+        endHz: 58,
+        decaySec: 0.065,
+        durationSec: 0.24,
+        amplitude: 0.58,
+        seed: 7401 + idx,
+      });
+      const start = Math.round(timeSec * SAMPLE_RATE);
+      for (let i = 0; i < hit.length && start + i < track.length; i++) {
+        track[start + i] += hit[i];
+      }
+    });
+
+    const result = analyzeDrumAudio(track, SAMPLE_RATE);
+    const kicks = result.candidates.filter((c) => c.drumType === 'kick');
+
+    expect(kicks).toHaveLength(1);
+    expect(kicks[0].estimatedHz).toBeGreaterThanOrEqual(55);
+    expect(kicks[0].estimatedHz).toBeLessThanOrEqual(66);
+    expect(kicks[0].hitCount).toBe(3);
+    expect(result.candidates).toHaveLength(1);
+  });
 });
+
+function synthesizePitchDropKick(options: {
+  startHz: number;
+  endHz: number;
+  decaySec: number;
+  durationSec?: number;
+  amplitude?: number;
+  seed?: number;
+}): Float32Array {
+  const durationSec = options.durationSec ?? 0.24;
+  const amplitude = options.amplitude ?? 0.58;
+  const totalSamples = Math.round(durationSec * SAMPLE_RATE);
+  const out = new Float32Array(totalSamples);
+  const rand = createSeededRandom(options.seed ?? 7400);
+  const clickSamples = Math.round(0.005 * SAMPLE_RATE);
+
+  let phaseFund = 0;
+  let phaseOver1 = 0;
+  let phaseOver2 = 0;
+
+  for (let i = 0; i < totalSamples; i++) {
+    const t = i / SAMPLE_RATE;
+    const freqHz = options.endHz + (options.startHz - options.endHz) * Math.exp(-t / 0.04);
+    phaseFund += (2 * Math.PI * freqHz) / SAMPLE_RATE;
+    phaseOver1 += (2 * Math.PI * freqHz * 1.59) / SAMPLE_RATE;
+    phaseOver2 += (2 * Math.PI * freqHz * 2.14) / SAMPLE_RATE;
+
+    const envFund = Math.exp(-t / options.decaySec);
+    const envOver1 = Math.exp(-t / (options.decaySec * 0.55));
+    const envOver2 = Math.exp(-t / (options.decaySec * 0.35));
+
+    const body =
+      Math.sin(phaseFund) * envFund +
+      0.38 * Math.sin(phaseOver1) * envOver1 +
+      0.2 * Math.sin(phaseOver2) * envOver2;
+
+    let click = 0;
+    if (i < clickSamples) {
+      click = (rand() * 2 - 1) * 0.28 * (1 - i / clickSamples);
+    }
+
+    out[i] = amplitude * body + click;
+  }
+
+  return out;
+}
 
 function synthesizeSpeechSyllable(options: {
   startHz: number;

@@ -29,7 +29,30 @@ export interface AudioAnalysisOptions {
 
 const DEFAULT_MAX_DURATION_SEC = 90;
 const BLOCK_MS = 10;
-const MIN_ONSET_INTERVAL_MS = 140;
+const ONSET_MERGE_WINDOW_MS = 40;
+
+// Pipeline A: Low-band kick dedicated (30~105 Hz)
+const KICK_BAND_LOW_HZ = 30;
+const KICK_BAND_HIGH_HZ = 105;
+const KICK_MIN_ONSET_INTERVAL_MS = 120;
+const KICK_SETTLE_MS = 10;
+const KICK_RESONANCE_MS = 95;
+const KICK_MIN_RESONANCE_MS = 60;
+const KICK_DETECT_MIN_HZ = 28;
+const KICK_DETECT_MAX_HZ = 100;
+const KICK_MIN_HZ = 30;
+const KICK_MAX_HZ = 95;
+const KICK_MIN_CONFIDENCE = 0.56;
+const KICK_TOP_RMS_RATIO = 0.14;
+const KICK_MIN_ABS_RESONANCE_RMS = 0.004;
+const KICK_SUBHARMONIC_POWER_RATIO = 0.5;
+
+// Pipeline B: Mid/High-band snare & tom dedicated (95~500 Hz)
+const MID_HIGH_ONSET_LOW_HZ = 95;
+const MID_HIGH_ONSET_HIGH_HZ = 500;
+const MID_HIGH_MIN_ONSET_INTERVAL_MS = 140;
+const MID_HIGH_TOTAL_HP_HZ = 90;
+const MID_HIGH_MIN_HZ = 85;
 const SETTLE_MS = 18;
 const RESONANCE_MS = 120;
 const MIN_RESONANCE_MS = 70;
@@ -43,12 +66,11 @@ const MIN_DRUM_HZ = 30;
 const MAX_DRUM_HZ = 600;
 const BUTTERWORTH_Q = Math.SQRT1_2;
 
-const BODY_ONSET_LOW_HZ = 35;
-const BODY_ONSET_HIGH_HZ = 500;
 const MIN_BODY_ENERGY_RATIO = 0.24;
 const MIN_SNARE_WIRE_RATIO = 0.14;
 const MAX_SNARE_WIRE_RATIO = 2.4;
 const MAX_CYMBAL_ULTRA_HIGH_RATIO = 1.5;
+const KICK_COINCIDENT_TOM_MIN_RMS_RATIO = 0.45;
 
 const CLUSTER_TOLERANCE_BY_TYPE: Record<'kick' | 'tom' | 'snare', number> = {
   kick: 0.12,
@@ -75,13 +97,12 @@ interface BiquadCoeffs {
 }
 
 interface BandSpec {
-  name: 'low' | 'mid' | 'high';
+  name: 'mid' | 'high';
   lowHz: number;
   highHz: number;
 }
 
 const BODY_BANDS: readonly BandSpec[] = [
-  { name: 'low', lowHz: 35, highHz: 100 },
   { name: 'mid', lowHz: 85, highHz: 230 },
   { name: 'high', lowHz: 160, highHz: 450 },
 ];
@@ -91,6 +112,12 @@ interface ValidHit {
   hz: number;
   confidence: number;
   timestampSec: number;
+}
+
+interface KickDetectionMeta {
+  onsetSample: number;
+  hz: number;
+  rms: number;
 }
 
 interface HitCluster {
@@ -212,20 +239,86 @@ function applyBandpass(
   return runBiquad(hp, designBiquad(sampleRate, 'lowpass', safeHigh));
 }
 
-function detectOnsets(
-  centered: Float32Array,
+function windowedDtftPower(
+  samples: Float32Array,
   sampleRate: number,
-): {
-  onsets: number[];
-  hasStrongAccompaniment: boolean;
-} {
+  freqHz: number,
+): number {
+  const n = samples.length;
+  if (n < 2) {
+    return 0;
+  }
+  const omega = (2 * Math.PI * freqHz) / sampleRate;
+  const cosStep = Math.cos(omega);
+  const sinStep = Math.sin(omega);
+  const hannStep = (2 * Math.PI) / (n - 1);
+
+  let cosVal = 1;
+  let sinVal = 0;
+  let re = 0;
+  let im = 0;
+
+  for (let i = 0; i < n; i++) {
+    const w = 0.5 * (1 - Math.cos(hannStep * i));
+    const x = samples[i] * w;
+    re += x * cosVal;
+    im -= x * sinVal;
+
+    const nextCos = cosVal * cosStep - sinVal * sinStep;
+    const nextSin = sinVal * cosStep + cosVal * sinStep;
+    cosVal = nextCos;
+    sinVal = nextSin;
+  }
+
+  return re * re + im * im;
+}
+
+/**
+ * Verifies that the detected kick frequency carries genuine low-band fundamental power
+ * rather than being a phantom subharmonic of an out-of-band tom (e.g. 120 Hz -> 60 Hz)
+ * or snare (e.g. 200 Hz -> 66.7 Hz) leaking through the 105 Hz lowpass skirt.
+ */
+function hasTrueLowFundamental(
+  resonance: Float32Array,
+  sampleRate: number,
+  freqHz: number,
+): boolean {
+  const nyquistGuard = sampleRate * 0.45;
+  let fundamentalPower = 0;
+  for (const scale of [0.93, 0.965, 1.0, 1.035, 1.07]) {
+    const f = freqHz * scale;
+    if (f >= 20 && f < nyquistGuard) {
+      const p = windowedDtftPower(resonance, sampleRate, f);
+      if (p > fundamentalPower) {
+        fundamentalPower = p;
+      }
+    }
+  }
+  if (fundamentalPower <= 0) {
+    return false;
+  }
+
+  let maxHarmonicPower = 0;
+  for (const mult of [2, 3, 4]) {
+    const harmonicHz = freqHz * mult;
+    if (harmonicHz < nyquistGuard) {
+      const p = windowedDtftPower(resonance, sampleRate, harmonicHz);
+      if (p > maxHarmonicPower) {
+        maxHarmonicPower = p;
+      }
+    }
+  }
+
+  return fundamentalPower >= maxHarmonicPower * KICK_SUBHARMONIC_POWER_RATIO;
+}
+
+function detectStrongAccompaniment(centered: Float32Array, sampleRate: number): boolean {
   const hopSamples = Math.max(64, Math.round((sampleRate * BLOCK_MS) / 1000));
   const numBlocks = Math.floor(centered.length / hopSamples);
   if (numBlocks < 3) {
-    return { onsets: [], hasStrongAccompaniment: false };
+    return false;
   }
 
-  // Evaluate continuous accompaniment on full-band audio to preserve vocal/guitar/band detection
   const fullBlockRms = new Float32Array(numBlocks);
   for (let b = 0; b < numBlocks; b++) {
     const start = b * hopSamples;
@@ -234,24 +327,38 @@ function detectOnsets(
   const sortedFullRms = Array.from(fullBlockRms).sort((a, b) => a - b);
   const fullP30 = computePercentile(sortedFullRms, 0.3);
   const fullP95 = computePercentile(sortedFullRms, 0.95);
-  const hasStrongAccompaniment =
+  return (
     fullP95 > 1e-4 &&
     fullP30 > ACCOMPANIMENT_MIN_FLOOR_RMS &&
-    fullP30 / fullP95 >= ACCOMPANIMENT_RATIO_THRESHOLD;
-
-  // Detect onsets strictly in the 35~500 Hz drum-body band (cascaded LP for strong cymbal rejection)
-  const bodyFiltered = applyBandpass(centered, sampleRate, BODY_ONSET_LOW_HZ, BODY_ONSET_HIGH_HZ);
-  const bodySignal = runBiquad(
-    bodyFiltered,
-    designBiquad(sampleRate, 'lowpass', Math.min(BODY_ONSET_HIGH_HZ, sampleRate * 0.45)),
+    fullP30 / fullP95 >= ACCOMPANIMENT_RATIO_THRESHOLD
   );
+}
+
+function detectSignalOnsets(
+  signal: Float32Array,
+  sampleRate: number,
+  minIntervalMs: number,
+): {
+  onsets: number[];
+  p95Rms: number;
+  maxBlockRms: number;
+} {
+  const hopSamples = Math.max(64, Math.round((sampleRate * BLOCK_MS) / 1000));
+  const numBlocks = Math.floor(signal.length / hopSamples);
+  if (numBlocks < 3) {
+    return { onsets: [], p95Rms: 0, maxBlockRms: 0 };
+  }
 
   const blockRms = new Float32Array(numBlocks);
   const flux = new Float32Array(numBlocks);
+  let maxBlockRms = 0;
   for (let b = 0; b < numBlocks; b++) {
     const start = b * hopSamples;
-    const rms = computeRms(bodySignal, start, start + hopSamples);
+    const rms = computeRms(signal, start, start + hopSamples);
     blockRms[b] = rms;
+    if (rms > maxBlockRms) {
+      maxBlockRms = rms;
+    }
     flux[b] = b > 0 ? Math.max(0, rms - blockRms[b - 1]) : 0;
   }
 
@@ -261,7 +368,7 @@ function detectOnsets(
 
   const globalFloor = Math.max(p30, 1e-4);
   const minPeakRms = Math.max(p95 * 0.04, 0.003);
-  const minIntervalSamples = Math.round((sampleRate * MIN_ONSET_INTERVAL_MS) / 1000);
+  const minIntervalSamples = Math.round((sampleRate * minIntervalMs) / 1000);
   const medianRadius = 15; // ±150ms local window
 
   const onsets: number[] = [];
@@ -294,12 +401,12 @@ function detectOnsets(
       continue;
     }
 
-    // Refine onset sample to the drum-body attack edge within [b-1, b+1) blocks
+    // Refine onset sample to the attack edge within [b-1, b+1) blocks
     const refineStart = Math.max(0, (b - 1) * hopSamples);
-    const refineEnd = Math.min(bodySignal.length, (b + 1) * hopSamples);
+    const refineEnd = Math.min(signal.length, (b + 1) * hopSamples);
     let localPeak = 0;
     for (let i = refineStart; i < refineEnd; i++) {
-      const a = Math.abs(bodySignal[i]);
+      const a = Math.abs(signal[i]);
       if (a > localPeak) {
         localPeak = a;
       }
@@ -309,7 +416,7 @@ function detectOnsets(
     const edgeThreshold = localPeak * 0.25;
     if (edgeThreshold > 0) {
       for (let i = refineStart; i < refineEnd; i++) {
-        if (Math.abs(bodySignal[i]) >= edgeThreshold) {
+        if (Math.abs(signal[i]) >= edgeThreshold) {
           onsetSample = i;
           break;
         }
@@ -324,7 +431,27 @@ function detectOnsets(
     lastOnsetSample = onsetSample;
   }
 
-  return { onsets, hasStrongAccompaniment };
+  return { onsets, p95Rms: p95, maxBlockRms };
+}
+
+function countMergedUniqueOnsets(
+  onsetsA: readonly number[],
+  onsetsB: readonly number[],
+  mergeWindowSamples: number,
+): number {
+  const combined = [...onsetsA, ...onsetsB].sort((a, b) => a - b);
+  if (combined.length === 0) {
+    return 0;
+  }
+  let uniqueCount = 1;
+  let anchorSample = combined[0];
+  for (let i = 1; i < combined.length; i++) {
+    if (combined[i] - anchorSample > mergeWindowSamples) {
+      uniqueCount++;
+      anchorSample = combined[i];
+    }
+  }
+  return uniqueCount;
 }
 
 function classifyDrumType(frequencyHz: number, wireRatio: number): 'kick' | 'tom' | 'snare' {
@@ -474,89 +601,157 @@ function clusterHits(hits: readonly ValidHit[]): HitCluster[] {
   return filtered;
 }
 
-/**
- * Offline drum audio frequency analyzer (DOM/WebAudio-independent pure TypeScript).
- * Detects drum hit onsets, isolates resonance windows, estimates per-hit fundamental
- * frequencies and drum categories (kick/tom/snare), and clusters repeated hits.
- */
-export function analyzeDrumAudio(
-  samples: Float32Array,
+function analyzeKickPipeline(
+  centered: Float32Array,
   sampleRate: number,
-  options: AudioAnalysisOptions = {},
-): AudioAnalysisResult {
-  if (!Number.isFinite(sampleRate) || sampleRate <= 0 || samples.length === 0) {
-    return {
-      durationSec: 0,
-      totalOnsets: 0,
-      validHitCount: 0,
-      hasStrongAccompaniment: false,
-      accompanimentNotice: null,
-      candidates: [],
-    };
-  }
+): {
+  onsets: number[];
+  hits: ValidHit[];
+  meta: KickDetectionMeta[];
+} {
+  // Pipeline A: 30~105 Hz bandpass + extra 105 Hz lowpass (4th-order LP attenuation)
+  const kickBand = applyBandpass(centered, sampleRate, KICK_BAND_LOW_HZ, KICK_BAND_HIGH_HZ);
+  const kickSignal = runBiquad(
+    kickBand,
+    designBiquad(sampleRate, 'lowpass', Math.min(KICK_BAND_HIGH_HZ, sampleRate * 0.45)),
+  );
 
-  const maxDurationSec =
-    typeof options.maxDurationSec === 'number' &&
-    Number.isFinite(options.maxDurationSec) &&
-    options.maxDurationSec > 0
-      ? options.maxDurationSec
-      : DEFAULT_MAX_DURATION_SEC;
+  const { onsets, p95Rms, maxBlockRms } = detectSignalOnsets(
+    kickSignal,
+    sampleRate,
+    KICK_MIN_ONSET_INTERVAL_MS,
+  );
 
-  const maxSamples = Math.min(samples.length, Math.round(sampleRate * maxDurationSec));
-  if (maxSamples === 0) {
-    return {
-      durationSec: 0,
-      totalOnsets: 0,
-      validHitCount: 0,
-      hasStrongAccompaniment: false,
-      accompanimentNotice: null,
-      candidates: [],
-    };
-  }
+  const settleSamples = Math.round((sampleRate * KICK_SETTLE_MS) / 1000);
+  const resonanceSamples = Math.round((sampleRate * KICK_RESONANCE_MS) / 1000);
+  const minResonanceSamples = Math.round((sampleRate * KICK_MIN_RESONANCE_MS) / 1000);
+  const kickTopRms = Math.max(p95Rms, maxBlockRms * 0.55);
+  const minKickResonanceRms = Math.max(
+    kickTopRms * KICK_TOP_RMS_RATIO,
+    KICK_MIN_ABS_RESONANCE_RMS,
+  );
 
-  const durationSec = roundToTwoDecimals(maxSamples / sampleRate);
+  const hits: ValidHit[] = [];
+  const meta: KickDetectionMeta[] = [];
 
-  // DC offset removal & finite sanitization
-  let mean = 0;
-  for (let i = 0; i < maxSamples; i++) {
-    const v = samples[i];
-    if (Number.isFinite(v)) {
-      mean += v;
+  for (const onsetSample of onsets) {
+    const resStart = onsetSample + settleSamples;
+    const resEnd = Math.min(kickSignal.length, resStart + resonanceSamples);
+    if (resEnd - resStart < minResonanceSamples) {
+      continue;
     }
-  }
-  mean /= maxSamples;
 
-  const centered = new Float32Array(maxSamples);
-  for (let i = 0; i < maxSamples; i++) {
-    const v = samples[i];
-    centered[i] = Number.isFinite(v) ? v - mean : 0;
+    const kickResonance = kickSignal.subarray(resStart, resEnd);
+    const kickResRms = computeRms(kickResonance, 0, kickResonance.length);
+    if (kickResRms < minKickResonanceRms) {
+      continue;
+    }
+
+    // No cymbal high-frequency guard and no strict 8% pitch-drift guard for kicks:
+    // allows simultaneous kick+crash strikes and short muted rock kicks with natural pitch drop.
+    const pitch = detectDrumPitch(kickResonance, sampleRate, {
+      minHz: KICK_DETECT_MIN_HZ,
+      maxHz: KICK_DETECT_MAX_HZ,
+    });
+
+    if (
+      !pitch ||
+      pitch.confidence < KICK_MIN_CONFIDENCE ||
+      pitch.frequencyHz < KICK_MIN_HZ ||
+      pitch.frequencyHz >= KICK_MAX_HZ
+    ) {
+      continue;
+    }
+
+    if (!hasTrueLowFundamental(kickResonance, sampleRate, pitch.frequencyHz)) {
+      continue;
+    }
+
+    hits.push({
+      drumType: 'kick',
+      hz: pitch.frequencyHz,
+      confidence: pitch.confidence,
+      timestampSec: roundToTwoDecimals(onsetSample / sampleRate),
+    });
+    meta.push({
+      onsetSample,
+      hz: pitch.frequencyHz,
+      rms: kickResRms,
+    });
   }
 
-  const { onsets, hasStrongAccompaniment } = detectOnsets(centered, sampleRate);
+  return { onsets, hits, meta };
+}
+
+function analyzeMidHighPipeline(
+  centered: Float32Array,
+  sampleRate: number,
+  kickMeta: readonly KickDetectionMeta[],
+  mergeWindowSamples: number,
+): {
+  onsets: number[];
+  hits: ValidHit[];
+  tomMeta: Array<{ onsetSample: number; hz: number }>;
+} {
+  // Pipeline B: 95~500 Hz snare/tom body band (cascaded 500 Hz LP for strong cymbal rejection)
+  const midHighBand = applyBandpass(
+    centered,
+    sampleRate,
+    MID_HIGH_ONSET_LOW_HZ,
+    MID_HIGH_ONSET_HIGH_HZ,
+  );
+  const midHighSignal = runBiquad(
+    midHighBand,
+    designBiquad(sampleRate, 'lowpass', Math.min(MID_HIGH_ONSET_HIGH_HZ, sampleRate * 0.45)),
+  );
+
+  const { onsets } = detectSignalOnsets(
+    midHighSignal,
+    sampleRate,
+    MID_HIGH_MIN_ONSET_INTERVAL_MS,
+  );
+
   const settleSamples = Math.round((sampleRate * SETTLE_MS) / 1000);
   const resonanceSamples = Math.round((sampleRate * RESONANCE_MS) / 1000);
   const minResonanceSamples = Math.round((sampleRate * MIN_RESONANCE_MS) / 1000);
   const minStabilitySamples = Math.round((sampleRate * MIN_STABILITY_RESONANCE_MS) / 1000);
+  const hp90Coeffs = designBiquad(
+    sampleRate,
+    'highpass',
+    Math.min(MID_HIGH_TOTAL_HP_HZ, sampleRate * 0.45),
+  );
 
-  const validHits: ValidHit[] = [];
+  const hits: ValidHit[] = [];
+  const tomMeta: Array<{ onsetSample: number; hz: number }> = [];
 
   for (const onsetSample of onsets) {
     const resStart = onsetSample + settleSamples;
-    const resEnd = Math.min(maxSamples, resStart + resonanceSamples);
+    const resEnd = Math.min(centered.length, resStart + resonanceSamples);
     if (resEnd - resStart < minResonanceSamples) {
       continue;
     }
 
     // Feed onset..resEnd through each band filter so transient filter settling happens before resStart
     const segment = centered.subarray(onsetSample, resEnd);
-    const rawResonance = segment.subarray(settleSamples);
-    const totalResonanceRms = computeRms(rawResonance, 0, rawResonance.length);
+
+    // Compute totalResonanceRms after 90 Hz highpass so a simultaneous 60 Hz kick
+    // does not deflate bodyEnergyRatio and discard a simultaneous snare/tom strike.
+    const hp90Stage1 = runBiquad(segment, hp90Coeffs);
+    const hp90Stage2 = runBiquad(hp90Stage1, hp90Coeffs);
+    const hp90Resonance = hp90Stage2.subarray(settleSamples);
+    const totalResonanceRms = computeRms(hp90Resonance, 0, hp90Resonance.length);
     if (totalResonanceRms < 1e-5) {
       continue;
     }
 
     const bandOutputs = BODY_BANDS.map((band) => {
-      const filtered = applyBandpass(segment, sampleRate, band.lowHz, band.highHz);
+      let filtered = applyBandpass(segment, sampleRate, band.lowHz, band.highHz);
+      if (band.name === 'mid') {
+        filtered = runBiquad(
+          filtered,
+          designBiquad(sampleRate, 'highpass', Math.min(band.lowHz, sampleRate * 0.45)),
+        );
+      }
       const resonance = filtered.subarray(settleSamples);
       const rms = computeRms(resonance, 0, resonance.length);
       return { band, resonance, rms };
@@ -626,7 +821,7 @@ export function analyzeDrumAudio(
       !bestPitch ||
       !bestBand ||
       bestPitch.confidence < MIN_VALID_CONFIDENCE ||
-      bestPitch.frequencyHz < MIN_DRUM_HZ ||
+      bestPitch.frequencyHz < MID_HIGH_MIN_HZ ||
       bestPitch.frequencyHz > MAX_DRUM_HZ
     ) {
       continue;
@@ -663,14 +858,123 @@ export function analyzeDrumAudio(
     }
 
     const drumType = classifyDrumType(bestPitch.frequencyHz, wireRatio);
+    if (drumType === 'kick') {
+      continue;
+    }
 
-    validHits.push({
+    // Suppress weak kick membrane overtones (e.g. 1.59x / 2.14x of a solo kick) that
+    // coincide with a stronger kick onset and would otherwise appear as phantom tom hits.
+    if (drumType === 'tom') {
+      const coincidentKick = kickMeta.find(
+        (k) => Math.abs(k.onsetSample - onsetSample) <= mergeWindowSamples,
+      );
+      if (coincidentKick && dominantBodyRms < coincidentKick.rms * KICK_COINCIDENT_TOM_MIN_RMS_RATIO) {
+        continue;
+      }
+    }
+
+    hits.push({
       drumType,
       hz: bestPitch.frequencyHz,
       confidence: bestPitch.confidence,
       timestampSec: roundToTwoDecimals(onsetSample / sampleRate),
     });
+    if (drumType === 'tom') {
+      tomMeta.push({ onsetSample, hz: bestPitch.frequencyHz });
+    }
   }
+
+  return { onsets, hits, tomMeta };
+}
+
+/**
+ * Offline drum audio frequency analyzer (DOM/WebAudio-independent pure TypeScript).
+ * Uses dual pipelines: Pipeline A (30~105 Hz low-band kick dedicated) and
+ * Pipeline B (95~500 Hz mid/high-band snare & tom dedicated) so simultaneous
+ * kick+cymbal/snare strikes and short muted kicks are accurately isolated and clustered.
+ */
+export function analyzeDrumAudio(
+  samples: Float32Array,
+  sampleRate: number,
+  options: AudioAnalysisOptions = {},
+): AudioAnalysisResult {
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0 || samples.length === 0) {
+    return {
+      durationSec: 0,
+      totalOnsets: 0,
+      validHitCount: 0,
+      hasStrongAccompaniment: false,
+      accompanimentNotice: null,
+      candidates: [],
+    };
+  }
+
+  const maxDurationSec =
+    typeof options.maxDurationSec === 'number' &&
+    Number.isFinite(options.maxDurationSec) &&
+    options.maxDurationSec > 0
+      ? options.maxDurationSec
+      : DEFAULT_MAX_DURATION_SEC;
+
+  const maxSamples = Math.min(samples.length, Math.round(sampleRate * maxDurationSec));
+  if (maxSamples === 0) {
+    return {
+      durationSec: 0,
+      totalOnsets: 0,
+      validHitCount: 0,
+      hasStrongAccompaniment: false,
+      accompanimentNotice: null,
+      candidates: [],
+    };
+  }
+
+  const durationSec = roundToTwoDecimals(maxSamples / sampleRate);
+
+  // DC offset removal & finite sanitization
+  let mean = 0;
+  for (let i = 0; i < maxSamples; i++) {
+    const v = samples[i];
+    if (Number.isFinite(v)) {
+      mean += v;
+    }
+  }
+  mean /= maxSamples;
+
+  const centered = new Float32Array(maxSamples);
+  for (let i = 0; i < maxSamples; i++) {
+    const v = samples[i];
+    centered[i] = Number.isFinite(v) ? v - mean : 0;
+  }
+
+  const hasStrongAccompaniment = detectStrongAccompaniment(centered, sampleRate);
+  const mergeWindowSamples = Math.round((sampleRate * ONSET_MERGE_WINDOW_MS) / 1000);
+
+  const kickResult = analyzeKickPipeline(centered, sampleRate);
+  const midHighResult = analyzeMidHighPipeline(
+    centered,
+    sampleRate,
+    kickResult.meta,
+    mergeWindowSamples,
+  );
+
+  const totalOnsets = countMergedUniqueOnsets(
+    kickResult.onsets,
+    midHighResult.onsets,
+    mergeWindowSamples,
+  );
+  // Deduplicate single strikes in the 85~95 Hz boundary (e.g. floor tom) detected by both pipelines
+  const dedupedKickHits = kickResult.hits.filter((_, idx) => {
+    const kickMetaItem = kickResult.meta[idx];
+    if (kickMetaItem.hz < MID_HIGH_MIN_HZ) {
+      return true;
+    }
+    return !midHighResult.tomMeta.some(
+      (tom) =>
+        Math.abs(tom.onsetSample - kickMetaItem.onsetSample) <= mergeWindowSamples &&
+        Math.abs(tom.hz - kickMetaItem.hz) / kickMetaItem.hz <= 0.12,
+    );
+  });
+  const validHits: ValidHit[] = [...dedupedKickHits, ...midHighResult.hits];
 
   const clusters = clusterHits(validHits);
 
@@ -762,7 +1066,7 @@ export function analyzeDrumAudio(
 
   return {
     durationSec,
-    totalOnsets: onsets.length,
+    totalOnsets,
     validHitCount: validHits.length,
     hasStrongAccompaniment,
     accompanimentNotice: hasStrongAccompaniment ? ACCOMPANIMENT_NOTICE : null,
