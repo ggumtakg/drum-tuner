@@ -3,6 +3,10 @@
 휴대폰 마이크를 이용해 드럼 헤드의 목표 주파수를 맞추는 개인용 드럼 튜너 **PWA & Android 앱**입니다.  
 합주실처럼 주변 악기 소리나 대화 소음이 섞이는 환경에서도 드럼 타격음을 안정적으로 판별할 수 있도록 소음 억제 파이프라인을 적용했습니다.
 
+> **오픈소스 · 권한 안심 안내**
+> - 본 프로젝트는 전체 소스 코드가 공개된 **오픈소스([MIT License](./LICENSE)) 앱**이며, 외부 서버 전송이나 사용자 데이터 수집이 전혀 없습니다.
+> - Android 앱의 유튜브 구간 분석 시 표시되는 **"화면 공유/녹화"** 권한 창은 Android OS 정책상 내부 오디오 캡처(`AudioPlaybackCapture`)가 동일한 시스템 권한 창을 공유하기 때문입니다. 화면 영상은 일절 캡처·저장하지 않으며, 앱 내에서 재생되는 오디오만 분석 후 즉시 메모리에서 폐기합니다.
+
 ## 핵심 기능
 
 - **목표 주파수 시각 튜닝 게이지**: `30~600 Hz` 범위의 목표 주파수에 맞춰 현재 측정 주파수와 편차를 실시간 게이지로 표시합니다. 허용 오차(`±0.2~5.0 Hz`, 기본 `±1.0 Hz`)도 조절할 수 있습니다.
@@ -27,6 +31,8 @@
 
 1. [GitHub Releases (최신 릴리즈)](https://github.com/ggumtakg/drum-tuner/releases/latest)에서 **`drum-tuner.apk`** 파일을 다운로드합니다. (Android 7.0 / API 24 이상 지원)
 2. Android 기기에서 다운로드한 APK를 실행해 설치합니다. 최초 설치 시 기기 설정에서 **"출처를 알 수 없는 앱 설치"** 허용이 필요할 수 있습니다.
+   - **삼성 갤럭시(One UI 6+) 설치 팁**: APK 설치가 차단될 경우 **`설정 → 보안 및 개인정보 보호 → 보안 위험 자동 차단`** 을 잠시 끄고 설치해 주세요. Play 프로텍트 경고가 뜨면 **`세부정보 더보기 → 무시하고 설치`** 를 선택하면 설치할 수 있습니다.
+   - **구버전(`v1.3.3` 이하) 사용자 업데이트 안내**: `v1.3.4`부터 개발용 디버그 서명에서 **정식 Release 서명**으로 전환되었으므로, `v1.3.3` 이하 버전이 깔려 있다면 **최초 1회만 기존 앱을 삭제한 뒤 설치**해 주세요. (이후 버전부터는 그대로 덮어쓰기 업데이트가 가능합니다.)
 3. 앱을 처음 실행하고 마이크를 켜면 나타나는 **마이크 권한 요청을 허용**해 주세요.
 4. **합주실 사용 팁**: 주변에 다른 악기 소리나 대화가 있을 때는 드럼 타격을 잠시 멈춘 상태에서 상단 **소음 · 튜닝 설정 → `주변 소음 측정 (2초)`**을 먼저 실행하면, 현장 소음에 맞춘 노이즈 게이트가 자동으로 적용됩니다.
 
@@ -62,6 +68,8 @@ npm run build
 
 유튜브 링크 분석 시 PC에 `yt-dlp`, `ffmpeg`가 필요하며(예: `winget install yt-dlp.yt-dlp Gyan.FFmpeg`), 로컬 `.wav` 파일은 추가 도구 없이 바로 분석됩니다.
 
+> ※ 개인 학습·드럼 조율 참고 목적 및 본인이 이용 권한을 가진 음원에 한해 사용해 주세요.
+
 ```powershell
 # 유튜브 영상 특정 구간 분석 + 추출 WAV 저장
 npm run analyze:yt -- "https://www.youtube.com/watch?v=..." --start 0 --duration 60 --save-wav drum.wav
@@ -72,7 +80,7 @@ npm run analyze:yt -- "./drum.wav"
 
 ### Android APK 빌드 (Windows)
 
-`JAVA_HOME`을 JDK 경로로 지정한 뒤 `npm run android:apk`를 실행하면 웹 빌드, Capacitor 동기화, Gradle Debug APK 빌드를 순서대로 수행하고 프로젝트 루트에 `drum-tuner.apk`를 생성합니다.
+`JAVA_HOME`을 JDK 경로로 지정한 뒤 `npm run android:apk`를 실행하면 웹 빌드, Capacitor 동기화, Gradle Release APK(`assembleRelease`) 빌드를 순서대로 수행하고 프로젝트 루트에 `drum-tuner.apk`를 생성합니다. (`android/keystore.properties` 서명 설정이 있으면 정식 서명 APK가 생성되며, 서명 키가 없는 클론 환경에서는 `gradlew.bat assembleDebug`로 로컬 디버그 APK를 빌드할 수 있습니다.)
 
 **PowerShell 예시:**
 
@@ -88,3 +96,7 @@ npm run android:apk
 - **오디오 / DSP**: Web Audio API, AudioWorklet (`pcm-worklet.js`, 미지원 환경 시 ScriptProcessor 폴백), TypeScript 기반 자체 DSP(Biquad 대역 통과 필터, 트랜지언트·피치 감지)
 - **테스트**: Vitest
 - **모바일 패키징**: Capacitor 8 Android (`com.personal.drumtuner`, 앱 이름: `드럼 튜너`)
+
+## 라이선스
+
+MIT License — 자세한 내용은 [LICENSE](./LICENSE) 파일을 참고하세요.

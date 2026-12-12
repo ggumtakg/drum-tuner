@@ -37,6 +37,8 @@ function printUsage() {
   YouTube URL 분석 및 MP3/M4A 등 비-WAV 포맷 디코딩에는 yt-dlp 및 ffmpeg가 필요합니다.
   Windows 설치: winget install yt-dlp.yt-dlp Gyan.FFmpeg
   (로컬 .wav 파일은 ffmpeg 미설치 환경에서도 직접 파싱하여 분석할 수 있습니다.)
+
+주의: 개인 학습·드럼 조율 참고 목적 및 이용 권한이 있는 음원에 한해 사용해 주세요.
 `.trim());
 }
 
