@@ -39,12 +39,21 @@ export interface KeepScreenOnResult {
   enabled: boolean;
 }
 
+export interface SaveJsonFileResult {
+  saved: boolean;
+  cancelled?: boolean;
+}
+
 interface InternalAudioCaptureNativePlugin {
   isSupported(): Promise<InternalCaptureSupportResult>;
   getStatus(): Promise<InternalCaptureStatus>;
   startCapture(): Promise<StartInternalCaptureResult>;
   stopCapture(): Promise<StopInternalCaptureResult>;
   setKeepScreenOn(options: { enabled: boolean }): Promise<KeepScreenOnResult>;
+  saveJsonFile(options: {
+    filename: string;
+    content: string;
+  }): Promise<{ saved: boolean; cancelled?: boolean }>;
 }
 
 const InternalAudioCapture = registerPlugin<InternalAudioCaptureNativePlugin>(
@@ -354,4 +363,14 @@ export async function setNativeKeepScreenOn(enabled: boolean): Promise<boolean> 
   } catch {
     return false;
   }
+}
+
+export async function saveNativeJsonFile(
+  filename: string,
+  content: string,
+): Promise<{ saved: boolean; cancelled?: boolean }> {
+  if (!isAndroidNativeApp()) {
+    return { saved: false };
+  }
+  return InternalAudioCapture.saveJsonFile({ filename, content });
 }

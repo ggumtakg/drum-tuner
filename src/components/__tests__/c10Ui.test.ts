@@ -2,9 +2,13 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { resolveTunerModeCustomBand } from '../../App.tsx';
+import {
+  remapTunedPresetIdsOnDelete,
+  resolveTunerModeCustomBand,
+} from '../../App.tsx';
 import {
   DEFAULT_DRUM_BAND,
+  DRUM_SIZE_RECOMMENDATIONS,
   LUG_DRUM_BAND,
   computeLugBandpassRange,
   evaluateLugMeasurements,
@@ -12,15 +16,21 @@ import {
 } from '../../dsp/index.ts';
 import { createDefaultState } from '../../storage/tunerStore.ts';
 import { InputMeter } from '../InputMeter.tsx';
-import { KitCalculatorPanel } from '../KitCalculatorPanel.tsx';
+import {
+  KitCalculatorPanel,
+  validateCalculatorBaseHzText,
+} from '../KitCalculatorPanel.tsx';
 import { KitsTab } from '../KitsTab.tsx';
-import { KitStepBar } from '../KitStepBar.tsx';
+import { KitStepBar, isKitSlotTuned } from '../KitStepBar.tsx';
 import {
   LugTunerPanel,
   computeLugNodePositionPct,
   formatLastLugActionText,
 } from '../LugTunerPanel.tsx';
-import { PresetsTab } from '../PresetsTab.tsx';
+import {
+  PresetsTab,
+  applyRecommendationToPresetDraft,
+} from '../PresetsTab.tsx';
 import { TargetHeader } from '../TargetHeader.tsx';
 import { TuningGauge, computeArcDialGeometry } from '../TuningGauge.tsx';
 import {
@@ -216,6 +226,16 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
     expect(slimLugHtml).toContain('편집 ▼');
     expect(slimLugHtml).not.toContain('🔊 기준음');
     expect(slimLugHtml).not.toContain('상피 (Batter)');
+    expect(slimLugHtml).not.toContain('■ 정지');
+
+    const slimLugTonePlayingHtml = renderToStaticMarkup(
+      createElement(TargetHeader, {
+        ...baseProps,
+        tunerMode: 'lug',
+        isTonePlaying: true,
+      }),
+    );
+    expect(slimLugTonePlayingHtml).toContain('■ 정지');
   });
 
   it('positions clockwise lug nodes from 12 o’clock and renders star-pattern guidance & completion', () => {
@@ -487,6 +507,79 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
     expect(env2.getBackCalls()).toBe(1);
     expect(uiPopTriggered).toBe(0);
     expect(env2.win.getListenerCount()).toBe(0);
+
+    // 3. Regression: UI close with async browser popstate followed by immediate modal reopen
+    // must NOT let the delayed popstate from the closed modal dismiss the newly reopened modal.
+    const asyncListeners = new Set<EventListener>();
+    const pendingBackQueue: Array<() => void> = [];
+    let asyncBackCalls = 0;
+    const asyncWin: ModalHistoryWindowLike & {
+      emitHardwareBack: () => void;
+      flushNextAsyncBack: () => void;
+      getListenerCount: () => number;
+    } = {
+      history: {
+        pushState() {
+          // no-op
+        },
+        back() {
+          asyncBackCalls++;
+          pendingBackQueue.push(() => {
+            for (const fn of [...asyncListeners]) {
+              fn({} as Event);
+            }
+          });
+        },
+      },
+      addEventListener(type, fn) {
+        if (type === 'popstate') {
+          asyncListeners.add(fn);
+        }
+      },
+      removeEventListener(type, fn) {
+        if (type === 'popstate') {
+          asyncListeners.delete(fn);
+        }
+      },
+      emitHardwareBack() {
+        for (const fn of [...asyncListeners]) {
+          fn({} as Event);
+        }
+      },
+      flushNextAsyncBack() {
+        const next = pendingBackQueue.shift();
+        next?.();
+      },
+      getListenerCount() {
+        return asyncListeners.size;
+      },
+    };
+
+    let firstClosedByPop = 0;
+    const detachFirst = attachModalBackHistoryGuard(() => {
+      firstClosedByPop++;
+    }, asyncWin);
+    // Close first modal via UI button (history.back() queues async popstate)
+    detachFirst();
+    expect(asyncBackCalls).toBe(1);
+    expect(firstClosedByPop).toBe(0);
+
+    // Immediately reopen modal BEFORE the async popstate from detachFirst arrives
+    let reopenedClosedByPop = 0;
+    const detachReopened = attachModalBackHistoryGuard(() => {
+      reopenedClosedByPop++;
+    }, asyncWin);
+
+    // Delayed popstate from first modal's history.back() arrives now: must NOT close reopened modal
+    asyncWin.flushNextAsyncBack();
+    expect(reopenedClosedByPop).toBe(0);
+
+    // Real hardware Back press now arrives: MUST close reopened modal cleanly
+    asyncWin.emitHardwareBack();
+    expect(reopenedClosedByPop).toBe(1);
+    detachReopened();
+    expect(asyncBackCalls).toBe(1);
+    expect(asyncWin.getListenerCount()).toBe(0);
   });
 
   it('enforces >= 44px touch targets and sticky InputMeter dock in app.css', () => {
@@ -506,6 +599,8 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
       '.tuner-guide-btn',
       '.update-notice-cta',
       '.update-notice-dismiss',
+      '.btn-tone-stop-compact',
+      '.global-capture-goto-btn',
     ];
 
     const ruleRegex = /([^{}@]+)\{([^{}]+)\}/g;
@@ -541,6 +636,8 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
       '.quick-nudge-btn',
       '.lug-node',
       '.lug-count-select',
+      '.btn-tone-stop-compact',
+      '.global-capture-goto-btn',
     ]) {
       expect(matchedTargets.has(requiredSelector)).toBe(true);
     }
@@ -552,6 +649,149 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
     expect(stickyDockMatch![1]).toContain('position: sticky');
     expect(css).toContain('repeat(4, minmax(0, 1fr))');
     expect(css).toContain('@media (max-width: 349px)');
+    expect(css).toContain('max-width: 206px');
+    expect(css).toContain('width: 108px');
+    expect(css).toContain(
+      'calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom))',
+    );
+  });
+
+  it('verifies C12 Group B boundaries: 10-lug concise HUD, dual-head kit completion & delete remapping, calculator validation, and recommendation sync', () => {
+    // 1) 10-lug center HUD concise single-line step readout
+    const tenLugHtml = renderToStaticMarkup(
+      createElement(LugTunerPanel, {
+        lugCount: 10,
+        toleranceHz: 1.5,
+        referenceMode: 'average',
+        focusFilterEnabled: true,
+        measurements: { 1: 370.0, 6: 369.2 },
+        selectedLug: 10,
+        lastMeasuredLug: 6,
+        canUndo: true,
+        hitNotice: null,
+        isMicRunning: true,
+        activeBand: computeLugBandpassRange(369.6, 35),
+        onChangeLugCount: noop,
+        onChangeToleranceHz: noop,
+        onChangeReferenceMode: noop,
+        onToggleFocusFilter: noop,
+        onSelectLug: noop,
+        onUndo: noop,
+        onReset: noop,
+      }),
+    );
+    expect(tenLugHtml).toContain('10번 러그 앞을 치세요');
+    expect(tenLugHtml).toContain(' · 2/10');
+    expect(tenLugHtml).not.toContain('측정 2/10');
+
+    // 2) Dual-head vs single-head kit completion & index remapping on preset deletion
+    const defaultState = createDefaultState(1700000000000);
+    const kit = defaultState.kits[0];
+    const [kick, floorTom, rackTom12, rackTom10, snare] = defaultState.presets;
+    expect(kit.id).toBe('kit-default-5pc');
+    expect(kick.resoHz).toBeNull();
+    expect(snare.resoHz).toBe(349.2);
+
+    // Single-head drum supports both legacy 3-token and new 4-token `:batter`
+    expect(
+      isKitSlotTuned(new Set([`${kit.id}:0:${kick.id}`]), kit.id, 0, kick),
+    ).toBe(true);
+    expect(
+      isKitSlotTuned(new Set([`${kit.id}:0:${kick.id}:batter`]), kit.id, 0, kick),
+    ).toBe(true);
+
+    // Dual-head snare (index 4 in 5pc default kit) requires BOTH `:batter` and `:reso`
+    expect(
+      isKitSlotTuned(new Set([`${kit.id}:4:${snare.id}:batter`]), kit.id, 4, snare),
+    ).toBe(false);
+    expect(
+      isKitSlotTuned(new Set([`${kit.id}:4:${snare.id}:reso`]), kit.id, 4, snare),
+    ).toBe(false);
+    expect(
+      isKitSlotTuned(
+        new Set([`${kit.id}:4:${snare.id}:batter`, `${kit.id}:4:${snare.id}:reso`]),
+        kit.id,
+        4,
+        snare,
+      ),
+    ).toBe(true);
+
+    // Deleting floorTom (index 1) shifts rackTom12 (2 -> 1), rackTom10 (3 -> 2), and dual-head snare (4 -> 3)
+    const initialTuned = new Set([
+      `${kit.id}:0:${kick.id}:batter`,
+      `${kit.id}:1:${floorTom.id}:batter`,
+      `${kit.id}:2:${rackTom12.id}:batter`,
+      `${kit.id}:3:${rackTom10.id}:batter`,
+      `${kit.id}:4:${snare.id}:batter`,
+      `${kit.id}:4:${snare.id}:reso`,
+    ]);
+    const remapped = remapTunedPresetIdsOnDelete(
+      initialTuned,
+      defaultState.kits,
+      defaultState.presets,
+      floorTom.id,
+    );
+    expect([...remapped].sort()).toEqual(
+      [
+        `${kit.id}:0:${kick.id}:batter`,
+        `${kit.id}:1:${rackTom12.id}:batter`,
+        `${kit.id}:2:${rackTom10.id}:batter`,
+        `${kit.id}:3:${snare.id}:batter`,
+        `${kit.id}:3:${snare.id}:reso`,
+      ].sort(),
+    );
+
+    // 3) KitCalculatorPanel baseHzText validation before save
+    expect(validateCalculatorBaseHzText('').valid).toBe(false);
+    expect(validateCalculatorBaseHzText('   ').valid).toBe(false);
+    expect(validateCalculatorBaseHzText('29.9').valid).toBe(false);
+    expect(validateCalculatorBaseHzText('600.1').valid).toBe(false);
+    expect(validateCalculatorBaseHzText('82.4')).toEqual({ valid: true, hz: 82.4 });
+
+    // 4) PresetsTab recommendation chip syncs drumType, snareWires, dualHead, and non-custom name
+    const snareRec = DRUM_SIZE_RECOMMENDATIONS.find((r) => r.drumType === 'snare')!;
+    const kickRec = DRUM_SIZE_RECOMMENDATIONS.find((r) => r.drumType === 'kick')!;
+    const afterSnare = applyRecommendationToPresetDraft(
+      {
+        name: '',
+        hzText: '110',
+        resoHzText: '130.8',
+        drumType: 'generic',
+        dualHead: false,
+        snareWires: false,
+      },
+      snareRec,
+      'create',
+    );
+    expect(afterSnare).toEqual({
+      name: snareRec.label,
+      hzText: String(snareRec.batterHz),
+      resoHzText: String(snareRec.resoHz),
+      drumType: 'snare',
+      dualHead: true,
+      snareWires: true,
+    });
+
+    // Switching from Snare chip to Kick chip resets dualHead/snareWires and updates recommendation label
+    const afterKick = applyRecommendationToPresetDraft(afterSnare, kickRec, 'create');
+    expect(afterKick).toEqual({
+      name: kickRec.label,
+      hzText: String(kickRec.batterHz),
+      resoHzText: String(kickRec.resoHz),
+      drumType: 'kick',
+      dualHead: false,
+      snareWires: false,
+    });
+
+    // Custom user-typed name is preserved when clicking another recommendation chip
+    const customNamed = applyRecommendationToPresetDraft(
+      { ...afterSnare, name: '내 메인 킥' },
+      kickRec,
+      'create',
+    );
+    expect(customNamed.name).toBe('내 메인 킥');
+    expect(customNamed.drumType).toBe('kick');
+    expect(customNamed.snareWires).toBe(false);
   });
 
   it('renders UpdateNoticeBanner and TuningGuideModal version/manual update check bar', () => {

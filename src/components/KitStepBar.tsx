@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { DrumKit, DrumPreset } from '../storage/tunerStore.ts';
 
 export interface KitStepBarProps {
@@ -9,6 +10,22 @@ export interface KitStepBarProps {
   onExitKitMode: () => void;
 }
 
+export function isKitSlotTuned(
+  tunedPresetIds: ReadonlySet<string>,
+  kitId: string,
+  index: number,
+  preset: DrumPreset,
+): boolean {
+  const baseKey = `${kitId}:${index}:${preset.id}`;
+  if (preset.resoHz != null) {
+    return (
+      tunedPresetIds.has(`${baseKey}:batter`) &&
+      tunedPresetIds.has(`${baseKey}:reso`)
+    );
+  }
+  return tunedPresetIds.has(`${baseKey}:batter`) || tunedPresetIds.has(baseKey);
+}
+
 export function KitStepBar({
   kit,
   kitPresets,
@@ -17,14 +34,22 @@ export function KitStepBar({
   onSelectIndex,
   onExitKitMode,
 }: KitStepBarProps) {
+  const activeChipRef = useRef<HTMLButtonElement | null>(null);
   const total = kitPresets.length;
   const canPrev = activeIndex > 0;
   const canNext = activeIndex < total - 1;
   const tunedCount = kitPresets.reduce(
     (count, preset, index) =>
-      tunedPresetIds.has(`${kit.id}:${index}:${preset.id}`) ? count + 1 : count,
+      isKitSlotTuned(tunedPresetIds, kit.id, index, preset) ? count + 1 : count,
     0,
   );
+
+  useEffect(() => {
+    const el = activeChipRef.current;
+    if (typeof el?.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
+  }, [activeIndex, kit.id]);
 
   return (
     <section className="card kit-step-bar" aria-label="드럼셋 순차 조율">
@@ -59,10 +84,11 @@ export function KitStepBar({
         <div className="kit-chips" role="tablist" aria-label="드럼셋 구성 드럼">
           {kitPresets.map((preset, index) => {
             const isActive = index === activeIndex;
-            const isTuned = tunedPresetIds.has(`${kit.id}:${index}:${preset.id}`);
+            const isTuned = isKitSlotTuned(tunedPresetIds, kit.id, index, preset);
             return (
               <button
                 key={`${preset.id}-${index}`}
+                ref={isActive ? activeChipRef : undefined}
                 type="button"
                 role="tab"
                 aria-selected={isActive}

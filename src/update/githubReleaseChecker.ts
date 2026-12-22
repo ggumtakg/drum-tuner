@@ -355,21 +355,31 @@ export async function checkLatestGitHubRelease(
   const storage = resolveStorage(options?.storage);
   const cached = readUpdateCache(storage);
 
-  if (!force && cached.latestRelease !== null && cached.checkedAt !== null) {
+  if (!force && cached.checkedAt !== null) {
     const ageMs = nowMs - cached.checkedAt;
     if (ageMs >= 0 && ageMs < AUTO_CHECK_TTL_MS) {
-      if (isNewerVersion(cached.latestRelease.latestVersion, currentVersion)) {
+      if (cached.latestRelease !== null) {
+        if (isNewerVersion(cached.latestRelease.latestVersion, currentVersion)) {
+          return {
+            status: 'update-available',
+            update: cached.latestRelease,
+            dismissed:
+              cached.dismissedVersion === cached.latestRelease.latestVersion,
+            fromCache: true,
+          };
+        }
         return {
-          status: 'update-available',
-          update: cached.latestRelease,
-          dismissed:
-            cached.dismissedVersion === cached.latestRelease.latestVersion,
+          status: 'up-to-date',
+          latestVersion: cached.latestRelease.latestVersion,
           fromCache: true,
         };
       }
+      const parsedCurrent = parseSemver(currentVersion);
       return {
         status: 'up-to-date',
-        latestVersion: cached.latestRelease.latestVersion,
+        latestVersion: parsedCurrent
+          ? formatSemver(parsedCurrent)
+          : currentVersion,
         fromCache: true,
       };
     }
@@ -406,6 +416,12 @@ export async function checkLatestGitHubRelease(
 
     if (response.status === 404) {
       const parsedCurrent = parseSemver(currentVersion);
+      writeUpdateCache(storage, {
+        version: 1,
+        checkedAt: nowMs,
+        latestRelease: null,
+        dismissedVersion: force ? null : cached.dismissedVersion,
+      });
       return {
         status: 'up-to-date',
         latestVersion: parsedCurrent

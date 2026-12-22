@@ -21,6 +21,7 @@ export interface ScreenWakeLockManagerOptions {
   getWakeLockApi?: () => WakeLockNavigatorLike | null | undefined;
   documentTarget?: VisibilityDocumentLike | null;
   setNativeKeepScreenOn?: (enabled: boolean) => Promise<boolean>;
+  onChange?: (hasActiveLock: boolean) => void;
 }
 
 function getDefaultWakeLockApi(): WakeLockNavigatorLike | null {
@@ -47,9 +48,12 @@ export class ScreenWakeLockManager {
   private readonly getWakeLockApi: () => WakeLockNavigatorLike | null | undefined;
   private readonly documentTarget: VisibilityDocumentLike | null;
   private readonly setNativeKeepScreenOnFn: (enabled: boolean) => Promise<boolean>;
+  private readonly onChange?: (hasActiveLock: boolean) => void;
 
   private desiredActive = false;
   private disposed = false;
+  private disposedNotified = false;
+  private lastNotifiedLock = false;
   private operationToken = 0;
 
   private sentinel: WakeLockSentinelLike | null = null;
@@ -66,6 +70,7 @@ export class ScreenWakeLockManager {
         ? options.documentTarget
         : getDefaultDocumentTarget();
     this.setNativeKeepScreenOnFn = options.setNativeKeepScreenOn ?? setNativeKeepScreenOn;
+    this.onChange = options.onChange;
 
     this.handleVisibilityChange = () => {
       if (this.disposed || !this.desiredActive) {
@@ -114,7 +119,29 @@ export class ScreenWakeLockManager {
     this.operationToken++;
 
     this.documentTarget?.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.emitChange();
     void this.releaseLocks();
+  }
+
+  private emitChange(): void {
+    if (!this.onChange) {
+      return;
+    }
+    if (this.disposed) {
+      if (!this.disposedNotified) {
+        this.disposedNotified = true;
+        if (this.lastNotifiedLock !== false) {
+          this.lastNotifiedLock = false;
+          this.onChange(false);
+        }
+      }
+      return;
+    }
+    const current = this.hasActiveLock();
+    if (current !== this.lastNotifiedLock) {
+      this.lastNotifiedLock = current;
+      this.onChange(current);
+    }
   }
 
   private enqueueNativeKeepScreenOn(enabled: boolean): Promise<boolean> {
@@ -166,6 +193,7 @@ export class ScreenWakeLockManager {
               if (this.sentinel === acquired) {
                 this.detachSentinelListener();
                 this.sentinel = null;
+                this.emitChange();
               }
             };
             this.sentinelReleaseHandler = onRelease;
@@ -180,13 +208,16 @@ export class ScreenWakeLockManager {
 
     const nativeAcquired = await nativePromise;
     if (this.disposed || !this.desiredActive) {
+      this.emitChange();
       return false;
     }
     if (token !== this.operationToken) {
+      this.emitChange();
       return this.hasActiveLock();
     }
 
     this.nativeKeepOnActive = nativeAcquired;
+    this.emitChange();
     return webAcquired || nativeAcquired;
   }
 
@@ -213,5 +244,6 @@ export class ScreenWakeLockManager {
     const releaseNativePromise = this.enqueueNativeKeepScreenOn(false);
 
     await Promise.all([releaseWebPromise, releaseNativePromise]);
+    this.emitChange();
   }
 }

@@ -41,7 +41,7 @@ function createJsonResponse(body: unknown, status = 200): Response {
 
 describe('C11 GitHub release update checker & boundary validation', () => {
   it('parses and compares stable semver tags numerically while rejecting prereleases', () => {
-    expect(CURRENT_APP_VERSION).toBe('2.0.0');
+    expect(CURRENT_APP_VERSION).toBe('2.0.1');
     expect(UPDATE_CACHE_STORAGE_KEY).toBe('drum_tuner_update_check_v1');
     expect(UPDATE_CACHE_STORAGE_KEY).not.toBe('drum_tuner_v1');
 
@@ -336,17 +336,42 @@ describe('C11 GitHub release update checker & boundary validation', () => {
     });
     expect(offlineRes).toEqual({ status: 'offline' });
 
+    let notFoundFetchCalls = 0;
+    const t404 = 1_700_200_000_000;
     const notFoundRes = await checkLatestGitHubRelease({
       force: true,
-      currentVersion: '2.0.0',
+      currentVersion: '2.0.1',
+      nowMs: t404,
       isOnline: true,
-      fetchImpl: async () => new Response('Not Found', { status: 404 }),
+      fetchImpl: async () => {
+        notFoundFetchCalls++;
+        return new Response('Not Found', { status: 404 });
+      },
       storage,
     });
+    expect(notFoundFetchCalls).toBe(1);
     expect(notFoundRes).toEqual({
       status: 'up-to-date',
-      latestVersion: '2.0.0',
+      latestVersion: '2.0.1',
       fromCache: false,
+    });
+
+    // Subsequent auto check within 6h TTL reuses the cached 404 checkedAt without hitting GitHub again
+    const cachedNotFoundRes = await checkLatestGitHubRelease({
+      currentVersion: '2.0.1',
+      nowMs: t404 + 60_000,
+      isOnline: true,
+      fetchImpl: async () => {
+        notFoundFetchCalls++;
+        return new Response('Not Found', { status: 404 });
+      },
+      storage,
+    });
+    expect(notFoundFetchCalls).toBe(1);
+    expect(cachedNotFoundRes).toEqual({
+      status: 'up-to-date',
+      latestVersion: '2.0.1',
+      fromCache: true,
     });
 
     const serverErrRes = await checkLatestGitHubRelease({

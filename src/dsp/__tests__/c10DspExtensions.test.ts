@@ -10,6 +10,7 @@ import {
   evaluateChromaticTuning,
   evaluateLugMeasurements,
   extractSpectralPeaks,
+  frequencyToNote,
   getNextStarLug,
   getStarPatternOrder,
   noteToFrequency,
@@ -287,16 +288,19 @@ describe('lugTuning domain module', () => {
     expect(balanced.spreadHz).toBeCloseTo(1.1, 5);
   });
 
-  it('provides valid acoustic frequency recommendations across kick, floor/rack toms, and snare sizes', () => {
+  it('provides valid 12-TET acoustic frequency recommendations with strict size monotonicity across kick, toms, and snare sizes', () => {
+    expect(DRUM_SIZE_RECOMMENDATIONS).toHaveLength(13);
     const ids = new Set(DRUM_SIZE_RECOMMENDATIONS.map((r) => r.id));
     expect(ids.has('kick-22')).toBe(true);
     expect(ids.has('kick-20')).toBe(true);
+    expect(ids.has('kick-18')).toBe(true);
     expect(ids.has('floor-tom-16')).toBe(true);
     expect(ids.has('floor-tom-14')).toBe(true);
     expect(ids.has('rack-tom-13')).toBe(true);
     expect(ids.has('rack-tom-12')).toBe(true);
     expect(ids.has('rack-tom-10')).toBe(true);
     expect(ids.has('rack-tom-8')).toBe(true);
+    expect(ids.has('snare-14-low')).toBe(true);
     expect(ids.has('snare-14-std')).toBe(true);
     expect(ids.has('snare-14-high')).toBe(true);
     expect(ids.has('snare-13')).toBe(true);
@@ -308,6 +312,27 @@ describe('lugTuning domain module', () => {
       expect(rec.batterHz).toBeLessThanOrEqual(rec.rangeHz[1]);
       expect(rec.resoHz).toBeGreaterThanOrEqual(30);
       expect(rec.resoHz).toBeLessThanOrEqual(600);
+      expect(Math.abs(frequencyToNote(rec.batterHz).cents)).toBeLessThanOrEqual(1);
+      expect(Math.abs(frequencyToNote(rec.resoHz).cents)).toBeLessThanOrEqual(1);
+      if (rec.drumType === 'snare') {
+        expect(rec.resoHz).toBeLessThan(400);
+      }
+    }
+
+    // Strict frequency monotonicity as diameter decreases: Kick 22" -> 20" -> 18"
+    const kicks = DRUM_SIZE_RECOMMENDATIONS.filter((r) => r.drumType === 'kick');
+    expect(kicks.map((r) => r.sizeInches)).toEqual([22, 20, 18]);
+    for (let i = 1; i < kicks.length; i++) {
+      expect(kicks[i].batterHz).toBeGreaterThan(kicks[i - 1].batterHz);
+      expect(kicks[i].resoHz).toBeGreaterThan(kicks[i - 1].resoHz);
+    }
+
+    // Strict frequency monotonicity as diameter decreases: Tom 16" -> 14" -> 13" -> 12" -> 10" -> 8"
+    const toms = DRUM_SIZE_RECOMMENDATIONS.filter((r) => r.drumType === 'tom');
+    expect(toms.map((r) => r.sizeInches)).toEqual([16, 14, 13, 12, 10, 8]);
+    for (let i = 1; i < toms.length; i++) {
+      expect(toms[i].batterHz).toBeGreaterThan(toms[i - 1].batterHz);
+      expect(toms[i].resoHz).toBeGreaterThan(toms[i - 1].resoHz);
     }
   });
 });
@@ -315,15 +340,45 @@ describe('lugTuning domain module', () => {
 describe('kitCalculator domain module', () => {
   it('calculates equal-tempered tom intervals and resonant head feels across 4pc, 5pc, and 6pc templates', () => {
     expect(KIT_TEMPLATES.map((t) => t.id)).toEqual(['4pc', '5pc', '6pc']);
+    expect(
+      KIT_TEMPLATES.map((t) => [
+        t.id,
+        t.defaultBaseFloorTomHz,
+        t.defaultKickHz,
+        t.defaultSnareBatterHz,
+        t.defaultIntervalId,
+      ]),
+    ).toEqual([
+      ['4pc', 82.4, 55, 233.1, 'perfect4'],
+      ['5pc', 82.4, 55, 233.1, 'perfect4'],
+      ['6pc', 73.4, 55, 233.1, 'minor3'],
+    ]);
 
-    // 5pc with major 3rd (4 semitones) and reso-higher (+3 semitones on toms, 1.48x on snare)
+    // Default 5pc with perfect 4th (5 semitones) and reso-higher (+3 semitones on kick/toms, +7 semitones perfect 5th on snare)
+    const default5pc = calculateDrumKitPlan({
+      templateId: '5pc',
+      baseFloorTomHz: 82.4, // E2
+      intervalId: 'perfect4',
+      resoFeelId: 'reso-higher',
+    });
+    expect(default5pc).toHaveLength(5);
+    expect(default5pc.find((d) => d.drumType === 'kick')?.targetHz).toBe(55);
+    const defaultToms = default5pc.filter((d) => d.drumType === 'tom');
+    expect(defaultToms.map((t) => t.targetHz)).toEqual([82.4, 110, 146.8]);
+    const defaultSnare = default5pc.find((d) => d.drumType === 'snare')!;
+    expect(defaultSnare.targetHz).toBe(233.1);
+    expect(defaultSnare.resoHz).toBe(Math.round(233.1 * Math.pow(2, 7 / 12) * 10) / 10);
+    expect(defaultSnare.batterNoteLabel).toBe('A#3');
+    expect(defaultSnare.resoNoteLabel).toBe('F4');
+
+    // 5pc with major 3rd (4 semitones) and reso-higher (+3 semitones on toms, perfect 5th on snare)
     const plan5pc = calculateDrumKitPlan({
       templateId: '5pc',
       baseFloorTomHz: 82.4, // E2
       intervalId: 'major3',
       resoFeelId: 'reso-higher',
-      kickHz: 58,
-      snareBatterHz: 230,
+      kickHz: 55,
+      snareBatterHz: 196,
     });
 
     expect(plan5pc).toHaveLength(5);
@@ -338,11 +393,11 @@ describe('kitCalculator domain module', () => {
     );
 
     const snare = plan5pc.find((d) => d.drumType === 'snare')!;
-    expect(snare.targetHz).toBe(230);
-    expect(snare.resoHz).toBe(Math.round(230 * 1.48)); // 340
+    expect(snare.targetHz).toBe(196);
+    expect(snare.resoHz).toBe(Math.round(196 * Math.pow(2, 7 / 12) * 10) / 10); // 293.7 (D4)
     expect(snare.snareWires).toBe(true);
-    expect(snare.batterNoteLabel).toBeTruthy();
-    expect(snare.resoNoteLabel).toBeTruthy();
+    expect(snare.batterNoteLabel).toBe('G3');
+    expect(snare.resoNoteLabel).toBe('D4');
 
     // Single-head feel sets resoHz & resoNoteLabel to null across all drums
     const singlePlan = calculateDrumKitPlan({

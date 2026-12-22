@@ -56,6 +56,25 @@ function clampHz(hz: number): number {
   return Math.round(clamped * 10) / 10;
 }
 
+export function validateCalculatorBaseHzText(
+  raw: string,
+): { valid: true; hz: number } | { valid: false; error: string } {
+  const trimmed = raw.trim();
+  const parsed = Number(trimmed);
+  if (
+    trimmed === '' ||
+    !Number.isFinite(parsed) ||
+    parsed < MIN_TARGET_HZ ||
+    parsed > MAX_TARGET_HZ
+  ) {
+    return {
+      valid: false,
+      error: `기준음은 ${MIN_TARGET_HZ}~${MAX_TARGET_HZ} Hz 범위여야 합니다.`,
+    };
+  }
+  return { valid: true, hz: clampHz(parsed) };
+}
+
 function formatHzText(hz: number): string {
   return Number.isInteger(hz) ? String(hz) : hz.toFixed(1);
 }
@@ -244,7 +263,25 @@ export function KitCalculatorPanel({
   const handleSave = (startImmediately: boolean) => {
     stopSequenceDemo();
     setSaveError(null);
-    const err = onSaveCalculatedKit(kitName, calculatedPlan, startImmediately);
+
+    const validation = validateCalculatorBaseHzText(baseHzText);
+    if (!validation.valid) {
+      setBaseHzError(validation.error);
+      return;
+    }
+
+    setBaseHzError(null);
+    const planToSave =
+      Math.abs(validation.hz - baseFloorTomHz) >= 0.05
+        ? calculateDrumKitPlan({
+            templateId,
+            baseFloorTomHz: validation.hz,
+            intervalId,
+            resoFeelId,
+          })
+        : calculatedPlan;
+
+    const err = onSaveCalculatedKit(kitName, planToSave, startImmediately);
     if (err) {
       setSaveError(err);
     }

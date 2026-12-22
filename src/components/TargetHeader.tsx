@@ -143,12 +143,47 @@ export function TargetHeader({
   }, [targetHz, activeHead]);
 
   useEffect(() => {
+    if (!expanded) {
+      isEditingRef.current = false;
+      setInputText(formatHzValue(targetHz));
+      setInputError(null);
+      setNoteInputError(null);
+    }
+  }, [expanded, targetHz]);
+
+  useEffect(() => {
+    setSaveBatterHzText(formatHzValue(batterHz));
+  }, [batterHz]);
+
+  useEffect(() => {
+    setSaveResoHzText(resoHz !== null ? formatHzValue(resoHz) : '');
+  }, [resoHz]);
+
+  useEffect(() => {
+    setSaveOpen(false);
+    setSaveError(null);
+  }, [activePresetName, mode]);
+
+  useEffect(() => {
     if (!saveNotice) {
       return;
     }
     const timer = window.setTimeout(() => setSaveNotice(null), 2500);
     return () => window.clearTimeout(timer);
   }, [saveNotice]);
+
+  const handleToggleExpanded = () => {
+    setExpanded((prev) => {
+      const next = !prev;
+      if (!next) {
+        isEditingRef.current = false;
+        setInputText(formatHzValue(targetHz));
+        setInputError(null);
+        setNoteInputError(null);
+      }
+      return next;
+    });
+  };
 
   if (tunerMode === 'free') {
     const freeToneNote = frequencyToNote(targetHz);
@@ -341,6 +376,15 @@ export function TargetHeader({
           </div>
 
           <div className="target-header-actions">
+            {isTonePlaying && (
+              <button
+                type="button"
+                className="btn btn-tone-stop-compact btn-compact"
+                onClick={onToggleTone}
+              >
+                ■ 정지
+              </button>
+            )}
             {isDualHead && (
               <button
                 type="button"
@@ -422,7 +466,7 @@ export function TargetHeader({
             type="button"
             className={`btn btn-compact ${expanded ? 'btn-accent-outline' : 'btn-ghost'}`}
             aria-expanded={expanded}
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={handleToggleExpanded}
           >
             {expanded ? '접기 ▲' : '편집 ▼'}
           </button>
@@ -467,7 +511,7 @@ export function TargetHeader({
             aria-label={`현재 목표 ${targetHz.toFixed(1)} Hz, 참고 음이름 ${targetNote.label}. 탭하여 세부 편집 ${
               expanded ? '접기' : '열기'
             }`}
-            onClick={() => setExpanded((prev) => !prev)}
+            onClick={handleToggleExpanded}
           >
             <span className="target-hz-main">{targetHz.toFixed(1)} Hz</span>
             <span className="target-hz-dot" aria-hidden="true">

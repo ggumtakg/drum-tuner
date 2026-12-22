@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.util.Base64;
 import android.view.Window;
@@ -21,6 +22,9 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -239,6 +243,72 @@ public class InternalAudioCapturePlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("enabled", false);
                 call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveJsonFile(PluginCall call) {
+        String rawFilename = call.getString("filename", "drum-tuner-backup.json");
+        String filename = (rawFilename != null && !rawFilename.trim().isEmpty())
+            ? rawFilename.trim()
+            : "drum-tuner-backup.json";
+        String content = call.getString("content");
+        if (content == null || content.isEmpty()) {
+            call.reject("저장할 백업 데이터가 비어 있습니다.");
+            return;
+        }
+
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/json");
+            intent.putExtra(Intent.EXTRA_TITLE, filename);
+            startActivityForResult(call, intent, "handleSaveJsonFileResult");
+        } catch (Exception ex) {
+            call.reject("백업 파일을 저장하지 못했습니다.", ex);
+        }
+    }
+
+    @ActivityCallback
+    private void handleSaveJsonFileResult(PluginCall call, ActivityResult result) {
+        if (call == null) {
+            return;
+        }
+
+        if (
+            result == null ||
+            result.getResultCode() != Activity.RESULT_OK ||
+            result.getData() == null ||
+            result.getData().getData() == null
+        ) {
+            JSObject ret = new JSObject();
+            ret.put("saved", false);
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+
+        final Uri uri = result.getData().getData();
+        final String content = call.getString("content", "");
+        final Context context = getContext();
+        if (context == null) {
+            call.reject("백업 파일을 저장하지 못했습니다.");
+            return;
+        }
+
+        ioExecutor.execute(() -> {
+            try (OutputStream out = context.getContentResolver().openOutputStream(uri)) {
+                if (out == null) {
+                    throw new IOException("출력 스트림을 열 수 없습니다.");
+                }
+                out.write(content.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                call.resolve(ret);
+            } catch (Exception ex) {
+                call.reject("백업 파일을 저장하지 못했습니다.", ex);
             }
         });
     }

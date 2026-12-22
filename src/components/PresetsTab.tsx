@@ -1,5 +1,9 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  isAndroidNativeApp,
+  saveNativeJsonFile,
+} from '../audio/internalAudioCapture.ts';
+import {
   DRUM_SIZE_RECOMMENDATIONS,
   NOTE_NAMES,
   frequencyToNote,
@@ -33,6 +37,37 @@ export interface BackupImportFeedback {
   error: string | null;
   importedPresetCount: number;
   importedKitCount: number;
+}
+
+export interface PresetRecommendationDraft {
+  name: string;
+  hzText: string;
+  resoHzText: string;
+  drumType: DrumType;
+  dualHead: boolean;
+  snareWires: boolean;
+}
+
+export function applyRecommendationToPresetDraft(
+  current: PresetRecommendationDraft,
+  rec: DrumSizeRecommendation,
+  mode: 'create' | 'edit',
+): PresetRecommendationDraft {
+  const isSnare = rec.drumType === 'snare';
+  const trimmedName = current.name.trim();
+  const shouldUpdateName =
+    trimmedName === '' ||
+    (mode === 'create' &&
+      DRUM_SIZE_RECOMMENDATIONS.some((item) => item.label === trimmedName));
+
+  return {
+    name: shouldUpdateName ? rec.label : current.name,
+    hzText: String(rec.batterHz),
+    resoHzText: String(rec.resoHz),
+    drumType: rec.drumType,
+    dualHead: mode === 'create' ? isSnare : isSnare ? true : current.dualHead,
+    snareWires: isSnare,
+  };
 }
 
 export interface PresetsTabProps {
@@ -74,10 +109,11 @@ function suggestResoHzText(batterHzText: string, drumType: DrumType): string {
     parsed >= MIN_TARGET_HZ &&
     parsed <= MAX_TARGET_HZ
   ) {
-    const ratio = drumType === 'snare' ? 1.45 : 1.2;
-    return String(Math.round(clampHzRounded(parsed * ratio)));
+    const ratio = drumType === 'snare' ? Math.pow(2, 7 / 12) : Math.pow(2, 3 / 12);
+    const v = clampHzRounded(parsed * ratio);
+    return Number.isInteger(v) ? String(v) : v.toFixed(1);
   }
-  return drumType === 'snare' ? '340' : '150';
+  return drumType === 'snare' ? '349.2' : '130.8';
 }
 
 function getPreviewNote(hzText: string) {
@@ -455,9 +491,9 @@ export function PresetsTab({
   onImportBackupJson,
 }: PresetsTabProps) {
   const [newName, setNewName] = useState('');
-  const [newHzText, setNewHzText] = useState('120');
+  const [newHzText, setNewHzText] = useState('110');
   const [newDualHead, setNewDualHead] = useState(false);
-  const [newResoHzText, setNewResoHzText] = useState('174');
+  const [newResoHzText, setNewResoHzText] = useState('130.8');
   const [newDrumType, setNewDrumType] = useState<DrumType>('generic');
   const [newSnareWires, setNewSnareWires] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -489,6 +525,9 @@ export function PresetsTab({
   const [backupError, setBackupError] = useState<string | null>(null);
 
   const handleSelectNewDrumType = (nextType: DrumType) => {
+    if (nextType === newDrumType) {
+      return;
+    }
     setNewDrumType(nextType);
     if (nextType === 'snare') {
       setNewDualHead(true);
@@ -513,25 +552,33 @@ export function PresetsTab({
   };
 
   const handleApplyNewRecommendation = (rec: DrumSizeRecommendation) => {
-    setNewHzText(String(rec.batterHz));
-    setNewResoHzText(String(rec.resoHz));
-    if (newDrumType === 'generic') {
-      setNewDrumType(rec.drumType);
-    }
-    if (rec.drumType === 'snare') {
-      setNewDrumType('snare');
-      setNewDualHead(true);
-      setNewSnareWires(true);
-    }
-    if (newName.trim() === '') {
-      setNewName(rec.label);
-    }
+    const next = applyRecommendationToPresetDraft(
+      {
+        name: newName,
+        hzText: newHzText,
+        resoHzText: newResoHzText,
+        drumType: newDrumType,
+        dualHead: newDualHead,
+        snareWires: newSnareWires,
+      },
+      rec,
+      'create',
+    );
+    setNewName(next.name);
+    setNewHzText(next.hzText);
+    setNewResoHzText(next.resoHzText);
+    setNewDrumType(next.drumType);
+    setNewDualHead(next.dualHead);
+    setNewSnareWires(next.snareWires);
     if (createError) {
       setCreateError(null);
     }
   };
 
   const handleSelectEditDrumType = (nextType: DrumType) => {
+    if (nextType === editDrumType) {
+      return;
+    }
     setEditDrumType(nextType);
     if (nextType === 'snare') {
       setEditDualHead(true);
@@ -556,19 +603,24 @@ export function PresetsTab({
   };
 
   const handleApplyEditRecommendation = (rec: DrumSizeRecommendation) => {
-    setEditHzText(String(rec.batterHz));
-    setEditResoHzText(String(rec.resoHz));
-    if (editDrumType === 'generic') {
-      setEditDrumType(rec.drumType);
-    }
-    if (rec.drumType === 'snare') {
-      setEditDrumType('snare');
-      setEditDualHead(true);
-      setEditSnareWires(true);
-    }
-    if (editName.trim() === '') {
-      setEditName(rec.label);
-    }
+    const next = applyRecommendationToPresetDraft(
+      {
+        name: editName,
+        hzText: editHzText,
+        resoHzText: editResoHzText,
+        drumType: editDrumType,
+        dualHead: editDualHead,
+        snareWires: editSnareWires,
+      },
+      rec,
+      'edit',
+    );
+    setEditName(next.name);
+    setEditHzText(next.hzText);
+    setEditResoHzText(next.resoHzText);
+    setEditDrumType(next.drumType);
+    setEditDualHead(next.dualHead);
+    setEditSnareWires(next.snareWires);
     if (editError) {
       setEditError(null);
     }
@@ -668,15 +720,39 @@ export function PresetsTab({
     setEditingId(null);
   };
 
-  const handleDownloadBackupFile = () => {
+  const handleDownloadBackupFile = async () => {
     setBackupError(null);
+    const json = onExportBackupJson();
+    const filename = buildBackupFilename();
+
+    if (isAndroidNativeApp()) {
+      setBackupNotice(null);
+      try {
+        const res = await saveNativeJsonFile(filename, json);
+        if (res.saved) {
+          setExportFallbackJson(null);
+          setBackupNotice('JSON 백업 파일을 기기에 저장했습니다.');
+          return;
+        }
+        if (res.cancelled) {
+          return;
+        }
+      } catch {
+        // Fall through to fallback textarea & copy guidance
+      }
+      setExportFallbackJson(json);
+      setBackupError(
+        '파일 다운로드가 제한된 환경입니다. 아래 표시된 백업 JSON 텍스트를 복사해 보관하거나 옆의 "백업 JSON 복사"를 이용해 주세요.',
+      );
+      return;
+    }
+
     try {
-      const json = onExportBackupJson();
       const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = buildBackupFilename();
+      anchor.download = filename;
       anchor.rel = 'noopener';
       document.body.appendChild(anchor);
       anchor.click();
@@ -688,7 +764,6 @@ export function PresetsTab({
         'JSON 백업 파일 저장을 실행했습니다. 앱 환경에서 다운로드가 제한될 경우 옆의 "백업 JSON 복사"를 이용해 주세요.',
       );
     } catch {
-      const json = onExportBackupJson();
       setExportFallbackJson(json);
       setBackupError(
         '파일 다운로드가 제한된 환경입니다. 아래 표시된 백업 JSON 텍스트를 복사해 보관해 주세요.',
@@ -732,6 +807,8 @@ export function PresetsTab({
       setBackupError(result.error);
       return;
     }
+    setEditingId(null);
+    setConfirmDeleteId(null);
     setPasteJsonText('');
     setPasteOpen(false);
     setBackupNotice(
@@ -1023,7 +1100,9 @@ export function PresetsTab({
             <button
               type="button"
               className="btn btn-secondary btn-compact"
-              onClick={handleDownloadBackupFile}
+              onClick={() => {
+                void handleDownloadBackupFile();
+              }}
             >
               ⬇ JSON 파일 저장
             </button>

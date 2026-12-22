@@ -228,8 +228,8 @@ export function createDefaultState(now: number = Date.now()): PersistedState {
   const presets: DrumPreset[] = [
     {
       id: 'preset-kick',
-      name: '킥',
-      targetHz: 60,
+      name: '킥 22"',
+      targetHz: 55,
       resoHz: null,
       drumType: 'kick',
       snareWires: false,
@@ -237,8 +237,8 @@ export function createDefaultState(now: number = Date.now()): PersistedState {
     },
     {
       id: 'preset-floor-tom',
-      name: '플로어탐',
-      targetHz: 90,
+      name: '플로어탐 16"',
+      targetHz: 82.4,
       resoHz: null,
       drumType: 'tom',
       snareWires: false,
@@ -246,8 +246,17 @@ export function createDefaultState(now: number = Date.now()): PersistedState {
     },
     {
       id: 'preset-rack-tom',
-      name: '랙탐',
-      targetHz: 135,
+      name: '랙탐 12"',
+      targetHz: 110,
+      resoHz: null,
+      drumType: 'tom',
+      snareWires: false,
+      updatedAt: now,
+    },
+    {
+      id: 'preset-rack-tom-10',
+      name: '랙탐 10"',
+      targetHz: 146.8,
       resoHz: null,
       drumType: 'tom',
       snareWires: false,
@@ -255,9 +264,9 @@ export function createDefaultState(now: number = Date.now()): PersistedState {
     },
     {
       id: 'preset-snare',
-      name: '스네어',
-      targetHz: 230,
-      resoHz: 340,
+      name: '스네어 14"',
+      targetHz: 233.1,
+      resoHz: 349.2,
       drumType: 'snare',
       snareWires: true,
       updatedAt: now,
@@ -266,9 +275,26 @@ export function createDefaultState(now: number = Date.now()): PersistedState {
 
   const kits: DrumKit[] = [
     {
+      id: 'kit-default-5pc',
+      name: '표준 5기통 드럼셋',
+      presetIds: [
+        'preset-kick',
+        'preset-floor-tom',
+        'preset-rack-tom',
+        'preset-rack-tom-10',
+        'preset-snare',
+      ],
+      updatedAt: now,
+    },
+    {
       id: 'kit-default-4pc',
-      name: '기본 4기통 드럼셋',
-      presetIds: presets.map((p) => p.id),
+      name: '표준 4기통 드럼셋',
+      presetIds: [
+        'preset-kick',
+        'preset-floor-tom',
+        'preset-rack-tom',
+        'preset-snare',
+      ],
       updatedAt: now,
     },
   ];
@@ -300,16 +326,20 @@ function sanitizeLastSelection(
   const presetMap = new Map(presets.map((p) => [p.id, p]));
   const kitMap = new Map(kits.map((k) => [k.id, k]));
 
+  const trimmedPresetId =
+    typeof selection?.activePresetId === 'string' ? selection.activePresetId.trim() : undefined;
   const activePresetId =
     selection?.activePresetId === null
       ? null
-      : typeof selection?.activePresetId === 'string' && presetMap.has(selection.activePresetId)
-        ? selection.activePresetId
+      : trimmedPresetId && presetMap.has(trimmedPresetId)
+        ? trimmedPresetId
         : presets[0]?.id ?? null;
 
+  const trimmedKitId =
+    typeof selection?.activeKitId === 'string' ? selection.activeKitId.trim() : undefined;
   const activeKitId =
-    typeof selection?.activeKitId === 'string' && kitMap.has(selection.activeKitId)
-      ? selection.activeKitId
+    trimmedKitId && kitMap.has(trimmedKitId)
+      ? trimmedKitId
       : kits[0]?.id ?? null;
 
   const activeKit = activeKitId ? kitMap.get(activeKitId) ?? null : null;
@@ -327,7 +357,7 @@ function sanitizeLastSelection(
       ? 'kit'
       : 'single';
 
-  let manualTargetHz = presets[0]?.targetHz ?? 100;
+  let manualTargetHz = presets[0]?.targetHz ?? 110;
   if (
     typeof selection?.manualTargetHz === 'number' &&
     Number.isFinite(selection.manualTargetHz)
@@ -385,8 +415,18 @@ function sanitizeLastSelection(
 }
 
 function filterValidPresetIds(presetIds: string[], presets: DrumPreset[]): string[] {
-  const validSet = new Set(presets.map((p) => p.id));
-  return presetIds.filter((id) => typeof id === 'string' && validSet.has(id));
+  const validSet = new Set(presets.map((p) => p.id.trim()));
+  const filtered: string[] = [];
+  for (const rawId of presetIds) {
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const trimmed = rawId.trim();
+    if (trimmed.length > 0 && validSet.has(trimmed)) {
+      filtered.push(trimmed);
+    }
+  }
+  return filtered;
 }
 
 export function addPreset(state: PersistedState, input: PresetInput): PersistedState {
@@ -491,7 +531,33 @@ export function deletePreset(
     };
   });
 
-  const nextSelection = sanitizeLastSelection(state.lastSelection, nextPresets, nextKits);
+  let selectionInput: Partial<LastSelection> = state.lastSelection;
+  if (state.lastSelection.mode === 'kit' && state.lastSelection.activeKitId !== null) {
+    const prevActiveKit = state.kits.find((k) => k.id === state.lastSelection.activeKitId);
+    if (prevActiveKit && prevActiveKit.presetIds.includes(id)) {
+      const clampedCurrentIndex = Math.max(
+        0,
+        Math.min(
+          prevActiveKit.presetIds.length - 1,
+          Math.floor(state.lastSelection.activeKitIndex),
+        ),
+      );
+      let removedBefore = 0;
+      for (let i = 0; i < clampedCurrentIndex; i++) {
+        if (prevActiveKit.presetIds[i] === id) {
+          removedBefore++;
+        }
+      }
+      if (removedBefore > 0) {
+        selectionInput = {
+          ...state.lastSelection,
+          activeKitIndex: Math.max(0, clampedCurrentIndex - removedBefore),
+        };
+      }
+    }
+  }
+
+  const nextSelection = sanitizeLastSelection(selectionInput, nextPresets, nextKits);
 
   return {
     ...state,
@@ -631,6 +697,73 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const LEGACY_DEFAULT_4PC_PRESET_IDS: readonly string[] = [
+  'preset-kick',
+  'preset-floor-tom',
+  'preset-rack-tom',
+  'preset-snare',
+];
+
+function isUnmodifiedLegacyDefaultSeed(
+  presets: readonly DrumPreset[],
+  kits: readonly DrumKit[],
+): boolean {
+  if (presets.length !== 4 || kits.length !== 1) {
+    return false;
+  }
+
+  const kit = kits[0];
+  if (
+    kit.id !== 'kit-default-4pc' ||
+    kit.name !== '기본 4기통 드럼셋' ||
+    kit.presetIds.length !== LEGACY_DEFAULT_4PC_PRESET_IDS.length ||
+    kit.presetIds.some((id, idx) => id !== LEGACY_DEFAULT_4PC_PRESET_IDS[idx])
+  ) {
+    return false;
+  }
+
+  const byId = new Map(presets.map((p) => [p.id, p]));
+  const kick = byId.get('preset-kick');
+  const floorTom = byId.get('preset-floor-tom');
+  const rackTom = byId.get('preset-rack-tom');
+  const snare = byId.get('preset-snare');
+
+  if (!kick || !floorTom || !rackTom || !snare) {
+    return false;
+  }
+
+  const isLegacyKick =
+    kick.name === '킥' &&
+    kick.targetHz === 60 &&
+    (kick.resoHz ?? null) === null &&
+    (kick.drumType === 'kick' || kick.drumType === 'generic') &&
+    !kick.snareWires;
+
+  const isLegacyFloorTom =
+    floorTom.name === '플로어탐' &&
+    floorTom.targetHz === 90 &&
+    (floorTom.resoHz ?? null) === null &&
+    (floorTom.drumType === 'tom' || floorTom.drumType === 'generic') &&
+    !floorTom.snareWires;
+
+  const isLegacyRackTom =
+    rackTom.name === '랙탐' &&
+    rackTom.targetHz === 135 &&
+    (rackTom.resoHz ?? null) === null &&
+    (rackTom.drumType === 'tom' || rackTom.drumType === 'generic') &&
+    !rackTom.snareWires;
+
+  const snareReso = snare.resoHz ?? null;
+  const isLegacySnare =
+    snare.name === '스네어' &&
+    ((snare.targetHz === 230 && snareReso === 340) ||
+      (snare.targetHz === 200 && snareReso === null)) &&
+    (snare.drumType === 'snare' || snare.drumType === 'generic') &&
+    Boolean(snare.snareWires) === (snare.drumType === 'snare');
+
+  return isLegacyKick && isLegacyFloorTom && isLegacyRackTom && isLegacySnare;
+}
+
 function parsePersistedState(raw: unknown): PersistedState | null {
   if (!isRecord(raw) || raw.version !== STORAGE_VERSION) {
     return null;
@@ -646,10 +779,8 @@ function parsePersistedState(raw: unknown): PersistedState | null {
     if (!isRecord(item)) {
       continue;
     }
-    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
-      continue;
-    }
-    if (seenPresetIds.has(item.id)) {
+    const presetId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (presetId.length === 0 || seenPresetIds.has(presetId)) {
       continue;
     }
     try {
@@ -670,8 +801,8 @@ function parsePersistedState(raw: unknown): PersistedState | null {
         typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt)
           ? item.updatedAt
           : Date.now();
-      presets.push({ id: item.id, name, targetHz, resoHz, drumType, snareWires, updatedAt });
-      seenPresetIds.add(item.id);
+      presets.push({ id: presetId, name, targetHz, resoHz, drumType, snareWires, updatedAt });
+      seenPresetIds.add(presetId);
     } catch {
       continue;
     }
@@ -683,10 +814,8 @@ function parsePersistedState(raw: unknown): PersistedState | null {
     if (!isRecord(item)) {
       continue;
     }
-    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
-      continue;
-    }
-    if (seenKitIds.has(item.id)) {
+    const kitId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (kitId.length === 0 || seenKitIds.has(kitId)) {
       continue;
     }
     if (!Array.isArray(item.presetIds)) {
@@ -699,8 +828,8 @@ function parsePersistedState(raw: unknown): PersistedState | null {
         typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt)
           ? item.updatedAt
           : Date.now();
-      kits.push({ id: item.id, name, presetIds, updatedAt });
-      seenKitIds.add(item.id);
+      kits.push({ id: kitId, name, presetIds, updatedAt });
+      seenKitIds.add(kitId);
     } catch {
       continue;
     }
@@ -745,17 +874,52 @@ function parsePersistedState(raw: unknown): PersistedState | null {
     ? (raw.lastSelection as Partial<LastSelection>)
     : undefined;
 
+  let finalPresets = presets;
+  let finalKits = kits;
+  let selectionInput = rawSelection;
+
+  if (
+    raw.presets.length === 4 &&
+    raw.kits.length === 1 &&
+    isRecord(raw.kits[0]) &&
+    Array.isArray(raw.kits[0].presetIds) &&
+    raw.kits[0].presetIds.length === 4 &&
+    isUnmodifiedLegacyDefaultSeed(presets, kits)
+  ) {
+    const upgradedDefaults = createDefaultState();
+    finalPresets = upgradedDefaults.presets;
+    finalKits = upgradedDefaults.kits;
+
+    const isDefaultInitialSelection =
+      rawSelection === undefined ||
+      ((rawSelection.mode === undefined || rawSelection.mode === 'kit') &&
+        (rawSelection.activeKitId === undefined ||
+          (typeof rawSelection.activeKitId === 'string' &&
+            rawSelection.activeKitId.trim() === 'kit-default-4pc')) &&
+        (rawSelection.activeKitIndex === undefined || rawSelection.activeKitIndex === 0));
+
+    if (isDefaultInitialSelection) {
+      selectionInput = {
+        ...rawSelection,
+        mode: 'kit',
+        activeKitId: 'kit-default-5pc',
+        activeKitIndex: 0,
+        ...(rawSelection?.manualTargetHz === 60 ? { manualTargetHz: 55 } : {}),
+      };
+    }
+  }
+
   return {
     version: STORAGE_VERSION,
-    presets,
-    kits,
+    presets: finalPresets,
+    kits: finalKits,
     settings: {
       toleranceHz,
       gateThresholdDb,
       targetFilterEnabled,
       targetFilterSpanPct,
     },
-    lastSelection: sanitizeLastSelection(rawSelection, presets, kits),
+    lastSelection: sanitizeLastSelection(selectionInput, finalPresets, finalKits),
   };
 }
 
@@ -1006,7 +1170,14 @@ function parseValidatedBackupPayload(
     }
   }
 
-  if (presets.length === 0 && kits.length === 0) {
+  const isEmptyCanonicalBackup =
+    raw.format === BACKUP_FORMAT &&
+    hasPresetsArray &&
+    hasKitsArray &&
+    rawPresets.length === 0 &&
+    rawKits.length === 0;
+
+  if (presets.length === 0 && kits.length === 0 && !isEmptyCanonicalBackup) {
     throw new Error('가져올 수 있는 유효한 프리셋이나 드럼셋이 없습니다.');
   }
 

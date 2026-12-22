@@ -111,6 +111,18 @@ function isRemoteUrl(value) {
   return /^https?:\/\//i.test(value) || /^(www\.)?(youtube\.com|youtu\.be)\//i.test(value);
 }
 
+function isSameLocalPath(pathA, pathB) {
+  const resolvedA = path.resolve(pathA);
+  const resolvedB = path.resolve(pathB);
+  if (resolvedA === resolvedB) {
+    return true;
+  }
+  if (process.platform === 'win32' && resolvedA.toLowerCase() === resolvedB.toLowerCase()) {
+    return true;
+  }
+  return false;
+}
+
 function decodeWithFfmpeg(inputPath, startSec, durationSec, saveWavPath) {
   const baseArgs = ['-hide_banner', '-loglevel', 'error'];
   if (startSec > 0) {
@@ -119,11 +131,19 @@ function decodeWithFfmpeg(inputPath, startSec, durationSec, saveWavPath) {
   baseArgs.push('-i', inputPath, '-t', String(durationSec), '-ac', '1', '-ar', String(TARGET_SAMPLE_RATE));
 
   if (saveWavPath) {
+    if (isSameLocalPath(inputPath, saveWavPath)) {
+      throw new Error(
+        `원본 파일 훼손 방지를 위해 입력 파일과 동일한 경로로 --save-wav를 저장할 수 없습니다: ${path.resolve(saveWavPath)}`,
+      );
+    }
     const resolvedOut = path.resolve(saveWavPath);
     fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
     const wavRes = spawnSync('ffmpeg', [...baseArgs, '-y', '-c:a', 'pcm_s16le', resolvedOut], {
       encoding: 'utf8',
     });
+    if (wavRes.error) {
+      throw new Error(`WAV 저장 중 ffmpeg 실행 오류: ${wavRes.error.message}`);
+    }
     if (wavRes.status !== 0) {
       throw new Error(`WAV 저장 중 ffmpeg 오류: ${(wavRes.stderr || '').trim()}`);
     }
@@ -132,6 +152,9 @@ function decodeWithFfmpeg(inputPath, startSec, durationSec, saveWavPath) {
   const pcmRes = spawnSync('ffmpeg', [...baseArgs, '-f', 'f32le', 'pipe:1'], {
     maxBuffer: 256 * 1024 * 1024,
   });
+  if (pcmRes.error) {
+    throw new Error(`오디오 디코딩 중 ffmpeg 실행 오류: ${pcmRes.error.message}`);
+  }
   if (pcmRes.status !== 0) {
     const errText = pcmRes.stderr ? pcmRes.stderr.toString('utf8').trim() : '알 수 없는 오류';
     throw new Error(`오디오 디코딩 중 ffmpeg 오류: ${errText}`);
@@ -180,6 +203,9 @@ function parseWavBuffer(buffer, startSec, durationSec) {
     } else if (chunkId === 'data') {
       dataOffset = bodyStart;
       dataSize = Math.min(chunkSize, buffer.byteLength - bodyStart);
+    }
+
+    if (audioFormat !== null && dataOffset !== -1) {
       break;
     }
 
@@ -188,6 +214,12 @@ function parseWavBuffer(buffer, startSec, durationSec) {
 
   if (audioFormat === null || numChannels === null || sampleRate === null || bitsPerSample === null) {
     throw new Error('WAV 파일에서 fmt 청크를 찾을 수 없습니다.');
+  }
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
+    throw new Error(`유효하지 않은 WAV 샘플레이트입니다 (sampleRate=${sampleRate}).`);
+  }
+  if (!Number.isFinite(numChannels) || numChannels <= 0) {
+    throw new Error(`유효하지 않은 WAV 채널 수입니다 (numChannels=${numChannels}).`);
   }
   if (dataOffset === -1 || dataSize <= 0) {
     throw new Error('WAV 파일에서 오디오 data 청크를 찾을 수 없습니다.');
@@ -337,6 +369,12 @@ function main() {
   }
 
   const remote = isRemoteUrl(args.target);
+  if (!remote && args.saveWav && isSameLocalPath(args.target, args.saveWav)) {
+    throw new Error(
+      `원본 파일 훼손 방지를 위해 입력 파일과 동일한 경로로 --save-wav를 저장할 수 없습니다: ${path.resolve(args.saveWav)}`,
+    );
+  }
+
   const ffmpegAvailable = hasCommand('ffmpeg', '-version');
 
   if (remote) {
@@ -358,6 +396,9 @@ function main() {
         ['-x', '--no-playlist', '-o', outputTemplate, args.target],
         { stdio: 'inherit' },
       );
+      if (dlRes.error) {
+        throw new Error(`yt-dlp 실행 오류: ${dlRes.error.message}`);
+      }
       if (dlRes.status !== 0) {
         throw new Error('yt-dlp 오디오 다운로드에 실패했습니다.');
       }

@@ -243,4 +243,60 @@ describe('TonePlayer', () => {
       vi.useRealTimers();
     }
   });
+
+  it('coalesces concurrent start() calls during delayed resume() into a single oscillator set and stops cleanly', async () => {
+    let resolveResume!: () => void;
+    class DelayedResumeAudioContext extends MockAudioContext {
+      override state: AudioContextState = 'interrupted' as AudioContextState;
+      override resume(): Promise<void> {
+        this.resumeCalls++;
+        return new Promise<void>((resolve) => {
+          resolveResume = () => {
+            this.state = 'running';
+            resolve();
+          };
+        });
+      }
+    }
+
+    const ctx = new DelayedResumeAudioContext();
+    const player = new TonePlayer({ createAudioContext: () => ctx });
+
+    const p1 = player.start(110);
+    const p2 = player.start(185);
+
+    expect(ctx.resumeCalls).toBe(1);
+    expect(ctx.oscillators).toHaveLength(0);
+
+    resolveResume();
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    expect(r1).toBe(true);
+    expect(r2).toBe(true);
+    expect(ctx.oscillators).toHaveLength(3);
+    expect(player.isPlaying()).toBe(true);
+    expect(player.getFrequency()).toBe(185);
+    expect(ctx.oscillators[0].frequency.value).toBeCloseTo(185, 5);
+
+    // Immediate stop() cleanly stops the single active voice
+    ctx.currentTime = 2.0;
+    player.stop();
+    expect(player.isPlaying()).toBe(false);
+    expect(player.getFrequency()).toBeNull();
+    expect(ctx.oscillators[0].stoppedAt).toBeGreaterThan(2.0);
+    expect(ctx.oscillators[1].stoppedAt).toBeGreaterThan(2.0);
+    expect(ctx.oscillators[2].stoppedAt).toBeGreaterThan(2.0);
+
+    // If stop() is called while resume() is still pending, returns false and creates zero new oscillators
+    ctx.state = 'suspended';
+    const pCancelled1 = player.start(130);
+    const pCancelled2 = player.start(150);
+    player.stop();
+    resolveResume();
+    expect(await Promise.all([pCancelled1, pCancelled2])).toEqual([false, false]);
+    expect(ctx.oscillators).toHaveLength(3);
+    expect(player.isPlaying()).toBe(false);
+
+    player.dispose();
+  });
 });

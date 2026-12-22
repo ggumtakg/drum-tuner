@@ -33,21 +33,43 @@ function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
 }
 
 describe('tunerStore', () => {
-  it('seeds default 4-piece drum kit and default settings on first load', () => {
+  it('seeds default 5-piece and 4-piece drum kits with 12-TET presets and default settings on first load', () => {
     const storage = createMemoryStorage();
     const state = loadState(storage);
 
     expect(state.version).toBe(1);
-    expect(state.presets.map((p) => [p.name, p.targetHz, p.resoHz, p.drumType, p.snareWires])).toEqual([
-      ['킥', 60, null, 'kick', false],
-      ['플로어탐', 90, null, 'tom', false],
-      ['랙탐', 135, null, 'tom', false],
-      ['스네어', 230, 340, 'snare', true],
+    expect(
+      state.presets.map((p) => [p.id, p.name, p.targetHz, p.resoHz, p.drumType, p.snareWires]),
+    ).toEqual([
+      ['preset-kick', '킥 22"', 55, null, 'kick', false],
+      ['preset-floor-tom', '플로어탐 16"', 82.4, null, 'tom', false],
+      ['preset-rack-tom', '랙탐 12"', 110, null, 'tom', false],
+      ['preset-rack-tom-10', '랙탐 10"', 146.8, null, 'tom', false],
+      ['preset-snare', '스네어 14"', 233.1, 349.2, 'snare', true],
     ]);
-    expect(state.kits).toHaveLength(1);
-    expect(state.kits[0].name).toBe('기본 4기통 드럼셋');
-    expect(state.kits[0].presetIds).toEqual(state.presets.map((p) => p.id));
-    expect(state.lastSelection).toMatchObject({
+    expect(state.kits).toHaveLength(2);
+    expect(state.kits[0]).toMatchObject({
+      id: 'kit-default-5pc',
+      name: '표준 5기통 드럼셋',
+      presetIds: [
+        'preset-kick',
+        'preset-floor-tom',
+        'preset-rack-tom',
+        'preset-rack-tom-10',
+        'preset-snare',
+      ],
+    });
+    expect(state.kits[1]).toMatchObject({
+      id: 'kit-default-4pc',
+      name: '표준 4기통 드럼셋',
+      presetIds: ['preset-kick', 'preset-floor-tom', 'preset-rack-tom', 'preset-snare'],
+    });
+    expect(state.lastSelection).toEqual({
+      mode: 'kit',
+      activePresetId: 'preset-kick',
+      activeKitId: 'kit-default-5pc',
+      activeKitIndex: 0,
+      manualTargetHz: 55,
       activeHead: 'batter',
       manualResoHz: null,
       manualDrumType: 'generic',
@@ -158,8 +180,9 @@ describe('tunerStore', () => {
     const brokenJsonStorage = createMemoryStorage();
     brokenJsonStorage.setItem(STORAGE_KEY, '{not valid json');
     const recovered1 = loadState(brokenJsonStorage);
-    expect(recovered1.presets).toHaveLength(4);
-    expect(recovered1.kits[0].name).toBe('기본 4기통 드럼셋');
+    expect(recovered1.presets).toHaveLength(5);
+    expect(recovered1.kits).toHaveLength(2);
+    expect(recovered1.kits[0].name).toBe('표준 5기통 드럼셋');
 
     const wrongVersionStorage = createMemoryStorage();
     wrongVersionStorage.setItem(
@@ -168,7 +191,7 @@ describe('tunerStore', () => {
     );
     const recovered2 = loadState(wrongVersionStorage);
     expect(recovered2.version).toBe(1);
-    expect(recovered2.presets).toHaveLength(4);
+    expect(recovered2.presets).toHaveLength(5);
 
     // Partially corrupted items inside valid version 1 payload should be sanitized
     const partialCorruptStorage = createMemoryStorage();
@@ -446,8 +469,8 @@ describe('tunerStore', () => {
         drums: [],
       }),
     ).toThrow();
-    expect(initial.presets).toHaveLength(4);
-    expect(initial.kits).toHaveLength(1);
+    expect(initial.presets).toHaveLength(5);
+    expect(initial.kits).toHaveLength(2);
   });
 
   it('exports and imports JSON backups in replace and merge modes with collision-safe ID remapping', () => {
@@ -479,8 +502,8 @@ describe('tunerStore', () => {
     // 1. Replace mode restores exact presets, kits, and valid settings
     const freshTarget = loadState(createMemoryStorage());
     const replaced = importBackupJson(freshTarget, backupJson, 'replace', 20000);
-    expect(replaced.importedPresetCount).toBe(5);
-    expect(replaced.importedKitCount).toBe(2);
+    expect(replaced.importedPresetCount).toBe(6);
+    expect(replaced.importedKitCount).toBe(3);
     expect(replaced.state.presets.map((p) => p.id)).toEqual(
       sourceState.presets.map((p) => p.id),
     );
@@ -502,10 +525,10 @@ describe('tunerStore', () => {
     // 2. Merge mode into a state that ALREADY has colliding IDs ('preset-kick', 'kit-default-4pc', etc.)
     const mergeBase = loadState(createMemoryStorage());
     const merged = importBackupJson(mergeBase, backupJson, 'merge', 30000);
-    expect(merged.importedPresetCount).toBe(5);
-    expect(merged.importedKitCount).toBe(2);
-    expect(merged.state.presets).toHaveLength(mergeBase.presets.length + 5);
-    expect(merged.state.kits).toHaveLength(mergeBase.kits.length + 2);
+    expect(merged.importedPresetCount).toBe(6);
+    expect(merged.importedKitCount).toBe(3);
+    expect(merged.state.presets).toHaveLength(mergeBase.presets.length + 6);
+    expect(merged.state.kits).toHaveLength(mergeBase.kits.length + 3);
 
     // Every preset ID and kit ID must be strictly unique
     const allPresetIds = merged.state.presets.map((p) => p.id);
@@ -524,7 +547,7 @@ describe('tunerStore', () => {
     const resolvedNames = mergedCustomKit.presetIds.map(
       (id) => merged.state.presets.find((p) => p.id === id)?.name,
     );
-    expect(resolvedNames).toEqual(['킥', '커스텀 브라스 스네어']);
+    expect(resolvedNames).toEqual(['킥 22"', '커스텀 브라스 스네어']);
   });
 
   it('rejects malformed, non-object, or empty/corrupted backup JSON payloads with Korean errors', () => {
@@ -552,6 +575,332 @@ describe('tunerStore', () => {
         }),
         'replace',
       ),
-    ).toThrow();
+    ).toThrow('가져올 수 있는 유효한 프리셋이나 드럼셋이 없습니다.');
+  });
+
+  it('keeps activeKitIndex focused on the same drum when an earlier preset in the active kit is deleted', () => {
+    let state = loadState(createMemoryStorage());
+    // Default kit: ['preset-kick' (0), 'preset-floor-tom' (1), 'preset-rack-tom' (2), 'preset-snare' (3, dual-head)]
+    state = updateLastSelection(state, {
+      mode: 'kit',
+      activeKitId: 'kit-default-4pc',
+      activeKitIndex: 2, // 'preset-rack-tom'
+    });
+
+    // Delete 'preset-kick' at index 0 -> 'preset-rack-tom' moves from index 2 to index 1
+    state = deletePreset(state, 'preset-kick', 3000);
+    const updatedKit = state.kits.find((k) => k.id === 'kit-default-4pc')!;
+    expect(updatedKit.presetIds).toEqual([
+      'preset-floor-tom',
+      'preset-rack-tom',
+      'preset-snare',
+    ]);
+    expect(state.lastSelection.mode).toBe('kit');
+    expect(state.lastSelection.activeKitIndex).toBe(1);
+    expect(updatedKit.presetIds[state.lastSelection.activeKitIndex]).toBe('preset-rack-tom');
+
+    // Focus dual-head snare (now index 2) on 'reso' head, then delete 'preset-floor-tom' (index 0)
+    state = updateLastSelection(state, {
+      activeKitIndex: 2,
+      activeHead: 'reso',
+    });
+    expect(state.lastSelection.activeHead).toBe('reso');
+
+    state = deletePreset(state, 'preset-floor-tom', 3100);
+    const kitAfterSecondDelete = state.kits.find((k) => k.id === 'kit-default-4pc')!;
+    expect(kitAfterSecondDelete.presetIds).toEqual(['preset-rack-tom', 'preset-snare']);
+    expect(state.lastSelection.activeKitIndex).toBe(1);
+    expect(kitAfterSecondDelete.presetIds[state.lastSelection.activeKitIndex]).toBe(
+      'preset-snare',
+    );
+    expect(state.lastSelection.activeHead).toBe('reso');
+  });
+
+  it('trims whitespace around preset IDs and kit presetIds during persistence and backup import', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        presets: [
+          { id: '  p-kick  ', name: '킥', targetHz: 60, drumType: 'kick', updatedAt: 100 },
+          { id: ' p-snare ', name: '스네어', targetHz: 220, drumType: 'snare', updatedAt: 100 },
+        ],
+        kits: [
+          {
+            id: '  k-trimmed  ',
+            name: '공백 정규화 세트',
+            presetIds: [' p-kick ', '  p-snare  ', '   '],
+            updatedAt: 100,
+          },
+        ],
+        settings: {},
+        lastSelection: {
+          mode: 'kit',
+          activeKitId: ' k-trimmed ',
+          activePresetId: ' p-snare ',
+          activeKitIndex: 1,
+        },
+      }),
+    );
+
+    const loaded = loadState(storage);
+    expect(loaded.presets.map((p) => p.id)).toEqual(['p-kick', 'p-snare']);
+    expect(loaded.kits[0].id).toBe('k-trimmed');
+    expect(loaded.kits[0].presetIds).toEqual(['p-kick', 'p-snare']);
+    expect(loaded.lastSelection.activeKitId).toBe('k-trimmed');
+    expect(loaded.lastSelection.activePresetId).toBe('p-snare');
+
+    // Also verify backup import (both replace & merge) preserves whitespace-padded kit presetIds
+    const paddedBackup = JSON.stringify({
+      format: BACKUP_FORMAT,
+      version: 1,
+      presets: [{ id: '  ext-tom  ', name: '외부 탐', targetHz: 130, drumType: 'tom' }],
+      kits: [{ id: '  ext-kit  ', name: '외부 세트', presetIds: [' ext-tom '] }],
+    });
+
+    const replaced = importBackupJson(loaded, paddedBackup, 'replace', 5000);
+    expect(replaced.state.presets[0].id).toBe('ext-tom');
+    expect(replaced.state.kits[0].presetIds).toEqual(['ext-tom']);
+
+    const merged = importBackupJson(loaded, paddedBackup, 'merge', 6000);
+    const mergedKit = merged.state.kits[merged.state.kits.length - 1];
+    expect(mergedKit.presetIds).toHaveLength(1);
+    expect(merged.state.presets.find((p) => p.id === mergedKit.presetIds[0])?.name).toBe(
+      '외부 탐',
+    );
+  });
+
+  it('allows round-trip restore of an intentionally empty canonical backup envelope', () => {
+    let emptyState = loadState(createMemoryStorage());
+    for (const p of [...emptyState.presets]) {
+      emptyState = deletePreset(emptyState, p.id);
+    }
+    for (const k of [...emptyState.kits]) {
+      emptyState = deleteKit(emptyState, k.id);
+    }
+    emptyState = updateSettings(emptyState, { toleranceHz: 1.4 });
+    expect(emptyState.presets).toEqual([]);
+    expect(emptyState.kits).toEqual([]);
+
+    const exportedEmpty = exportBackupJson(emptyState, 77777);
+
+    const populated = loadState(createMemoryStorage());
+    const replaced = importBackupJson(populated, exportedEmpty, 'replace', 88888);
+    expect(replaced.importedPresetCount).toBe(0);
+    expect(replaced.importedKitCount).toBe(0);
+    expect(replaced.state.presets).toEqual([]);
+    expect(replaced.state.kits).toEqual([]);
+    expect(replaced.state.settings.toleranceHz).toBe(1.4);
+    expect(replaced.state.lastSelection.mode).toBe('single');
+    expect(replaced.state.lastSelection.activePresetId).toBeNull();
+    expect(replaced.state.lastSelection.activeKitId).toBeNull();
+
+    const merged = importBackupJson(populated, exportedEmpty, 'merge', 88889);
+    expect(merged.importedPresetCount).toBe(0);
+    expect(merged.importedKitCount).toBe(0);
+    expect(merged.state.presets).toHaveLength(populated.presets.length);
+  });
+
+  it('auto-upgrades unmodified legacy factory seeds while preserving user settings and never overwrites user-edited data or backups', () => {
+    const legacyV2Presets = [
+      {
+        id: 'preset-kick',
+        name: '킥',
+        targetHz: 60,
+        resoHz: null,
+        drumType: 'kick',
+        snareWires: false,
+        updatedAt: 1000,
+      },
+      {
+        id: 'preset-floor-tom',
+        name: '플로어탐',
+        targetHz: 90,
+        resoHz: null,
+        drumType: 'tom',
+        snareWires: false,
+        updatedAt: 1000,
+      },
+      {
+        id: 'preset-rack-tom',
+        name: '랙탐',
+        targetHz: 135,
+        resoHz: null,
+        drumType: 'tom',
+        snareWires: false,
+        updatedAt: 1000,
+      },
+      {
+        id: 'preset-snare',
+        name: '스네어',
+        targetHz: 230,
+        resoHz: 340,
+        drumType: 'snare',
+        snareWires: true,
+        updatedAt: 1000,
+      },
+    ];
+    const legacyKits = [
+      {
+        id: 'kit-default-4pc',
+        name: '기본 4기통 드럼셋',
+        presetIds: ['preset-kick', 'preset-floor-tom', 'preset-rack-tom', 'preset-snare'],
+        updatedAt: 1000,
+      },
+    ];
+
+    // 1) Unmodified legacy v2 seed with customized settings & default initial selection -> auto-upgraded
+    const unmodifiedStorage = createMemoryStorage();
+    unmodifiedStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        presets: legacyV2Presets,
+        kits: legacyKits,
+        settings: {
+          toleranceHz: 0.6,
+          gateThresholdDb: -28,
+          targetFilterEnabled: false,
+          targetFilterSpanPct: 55,
+        },
+        lastSelection: {
+          mode: 'kit',
+          activePresetId: 'preset-kick',
+          activeKitId: 'kit-default-4pc',
+          activeKitIndex: 0,
+          manualTargetHz: 60,
+          activeHead: 'batter',
+        },
+      }),
+    );
+
+    const upgraded = loadState(unmodifiedStorage);
+    expect(upgraded.presets).toHaveLength(5);
+    expect(upgraded.presets.map((p) => [p.id, p.targetHz, p.resoHz])).toEqual([
+      ['preset-kick', 55, null],
+      ['preset-floor-tom', 82.4, null],
+      ['preset-rack-tom', 110, null],
+      ['preset-rack-tom-10', 146.8, null],
+      ['preset-snare', 233.1, 349.2],
+    ]);
+    expect(upgraded.kits.map((k) => [k.id, k.name])).toEqual([
+      ['kit-default-5pc', '표준 5기통 드럼셋'],
+      ['kit-default-4pc', '표준 4기통 드럼셋'],
+    ]);
+    expect(upgraded.settings).toEqual({
+      toleranceHz: 0.6,
+      gateThresholdDb: -28,
+      targetFilterEnabled: false,
+      targetFilterSpanPct: 55,
+    });
+    expect(upgraded.lastSelection).toMatchObject({
+      mode: 'kit',
+      activePresetId: 'preset-kick',
+      activeKitId: 'kit-default-5pc',
+      activeKitIndex: 0,
+      manualTargetHz: 55,
+    });
+
+    // 2) Unmodified legacy v1 seed (snare 200 Hz, no resoHz/drumType) where user was viewing index 3 (snare)
+    const legacyV1Storage = createMemoryStorage();
+    legacyV1Storage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        presets: [
+          { id: 'preset-snare', name: '스네어', targetHz: 200, updatedAt: 500 },
+          { id: 'preset-kick', name: '킥', targetHz: 60, updatedAt: 500 },
+          { id: 'preset-floor-tom', name: '플로어탐', targetHz: 90, updatedAt: 500 },
+          { id: 'preset-rack-tom', name: '랙탐', targetHz: 135, updatedAt: 500 },
+        ],
+        kits: legacyKits,
+        settings: { toleranceHz: 1.2 },
+        lastSelection: {
+          mode: 'kit',
+          activePresetId: 'preset-snare',
+          activeKitId: 'kit-default-4pc',
+          activeKitIndex: 3,
+          manualTargetHz: 200,
+        },
+      }),
+    );
+
+    const upgradedV1 = loadState(legacyV1Storage);
+    expect(upgradedV1.presets).toHaveLength(5);
+    expect(upgradedV1.kits).toHaveLength(2);
+    expect(upgradedV1.settings.toleranceHz).toBe(1.2);
+    expect(upgradedV1.lastSelection.mode).toBe('kit');
+    expect(upgradedV1.lastSelection.activeKitId).toBe('kit-default-4pc');
+    expect(upgradedV1.lastSelection.activeKitIndex).toBe(3);
+
+    // 3) User modified even a single value (e.g., kick targetHz 60 -> 62) -> MUST NOT overwrite
+    const editedFreqStorage = createMemoryStorage();
+    editedFreqStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        presets: legacyV2Presets.map((p) =>
+          p.id === 'preset-kick' ? { ...p, targetHz: 62 } : p,
+        ),
+        kits: legacyKits,
+        settings: {},
+      }),
+    );
+    const preservedFreq = loadState(editedFreqStorage);
+    expect(preservedFreq.presets).toHaveLength(4);
+    expect(preservedFreq.presets.find((p) => p.id === 'preset-kick')?.targetHz).toBe(62);
+    expect(preservedFreq.kits).toHaveLength(1);
+    expect(preservedFreq.kits[0].name).toBe('기본 4기통 드럼셋');
+
+    // 4) User renamed kit or deleted/added a preset or cleared state -> MUST NOT overwrite
+    const editedKitStorage = createMemoryStorage();
+    editedKitStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        presets: legacyV2Presets,
+        kits: [{ ...legacyKits[0], name: '내 합주실 4기통' }],
+        settings: {},
+      }),
+    );
+    const preservedKit = loadState(editedKitStorage);
+    expect(preservedKit.presets).toHaveLength(4);
+    expect(preservedKit.kits).toHaveLength(1);
+    expect(preservedKit.kits[0].name).toBe('내 합주실 4기통');
+
+    const emptyStorage = createMemoryStorage();
+    emptyStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        presets: [],
+        kits: [],
+        settings: {},
+      }),
+    );
+    const preservedEmpty = loadState(emptyStorage);
+    expect(preservedEmpty.presets).toEqual([]);
+    expect(preservedEmpty.kits).toEqual([]);
+    expect(preservedEmpty.lastSelection.manualTargetHz).toBe(110);
+
+    // 5) importBackupJson MUST NOT auto-upgrade legacy default seed backups
+    const legacyBackupJson = JSON.stringify({
+      format: BACKUP_FORMAT,
+      version: 1,
+      presets: legacyV2Presets,
+      kits: legacyKits,
+    });
+    const importedLegacy = importBackupJson(
+      loadState(createMemoryStorage()),
+      legacyBackupJson,
+      'replace',
+      9999,
+    );
+    expect(importedLegacy.importedPresetCount).toBe(4);
+    expect(importedLegacy.importedKitCount).toBe(1);
+    expect(importedLegacy.state.presets).toHaveLength(4);
+    expect(importedLegacy.state.presets[0].targetHz).toBe(60);
+    expect(importedLegacy.state.kits[0].name).toBe('기본 4기통 드럼셋');
   });
 });

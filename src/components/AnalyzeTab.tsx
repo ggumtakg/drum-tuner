@@ -21,6 +21,7 @@ export interface AnalyzeTabProps {
   onPreviewCandidate: (candidate: DetectedDrumCandidate) => void;
   onApplyCandidateToTuner: (candidate: DetectedDrumCandidate) => void;
   onSaveCandidatePreset: (candidate: DetectedDrumCandidate) => string | null;
+  onBeforeStartCapture?: () => Promise<void> | void;
   onCaptureStateChange?: (capturing: boolean) => void;
   simError?: string | null;
 }
@@ -96,10 +97,14 @@ export function AnalyzeTab({
   onPreviewCandidate,
   onApplyCandidateToTuner,
   onSaveCandidatePreset,
+  onBeforeStartCapture,
   onCaptureStateChange,
   simError = null,
 }: AnalyzeTabProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const onCaptureStateChangeRef = useRef(onCaptureStateChange);
+  onCaptureStateChangeRef.current = onCaptureStateChange;
   const analysisSeqRef = useRef(0);
   const isCapturingRef = useRef(false);
   const isStoppingRef = useRef(false);
@@ -143,43 +148,6 @@ export function AnalyzeTab({
     pollInFlightRef.current = false;
   };
 
-  useEffect(() => {
-    if (!isAndroidApp) {
-      return;
-    }
-    let cancelled = false;
-    void checkInternalCaptureSupported()
-      .then((res) => {
-        if (!cancelled) {
-          setCaptureSupported(res.supported);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCaptureSupported(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isAndroidApp]);
-
-  useEffect(() => {
-    onCaptureStateChange?.(isCapturing);
-  }, [isCapturing, onCaptureStateChange]);
-
-  useEffect(() => {
-    return () => {
-      clearPollTimer();
-      analysisSeqRef.current++;
-      onCaptureStateChange?.(false);
-      if (isCapturingRef.current) {
-        isCapturingRef.current = false;
-        void stopInternalCapture().catch(() => undefined);
-      }
-    };
-  }, [onCaptureStateChange]);
-
   const finishCaptureAndAnalyze = async (autoStopped: boolean) => {
     if (isStoppingRef.current) {
       return;
@@ -187,16 +155,18 @@ export function AnalyzeTab({
     isStoppingRef.current = true;
     clearPollTimer();
     isCapturingRef.current = false;
-    setIsCapturing(false);
-    setIsCaptureStopping(true);
-    setCaptureError(null);
-    setCaptureNotice(null);
+    if (mountedRef.current) {
+      setIsCapturing(false);
+      setIsCaptureStopping(true);
+      setCaptureError(null);
+      setCaptureNotice(null);
+    }
 
     const seq = ++analysisSeqRef.current;
 
     try {
       const captured = await stopInternalCapture();
-      if (seq !== analysisSeqRef.current) {
+      if (!mountedRef.current || seq !== analysisSeqRef.current) {
         return;
       }
 
@@ -224,12 +194,12 @@ export function AnalyzeTab({
       await new Promise<void>((resolve) => {
         window.setTimeout(resolve, 0);
       });
-      if (seq !== analysisSeqRef.current) {
+      if (!mountedRef.current || seq !== analysisSeqRef.current) {
         return;
       }
 
       const analysis = analyzeDrumAudio(samples, sampleRate);
-      if (seq !== analysisSeqRef.current) {
+      if (!mountedRef.current || seq !== analysisSeqRef.current) {
         return;
       }
 
@@ -245,7 +215,7 @@ export function AnalyzeTab({
       }
       setResult(analysis);
     } catch (error) {
-      if (seq === analysisSeqRef.current) {
+      if (mountedRef.current && seq === analysisSeqRef.current) {
         setCaptureError(
           getErrorMessage(
             error,
@@ -255,12 +225,121 @@ export function AnalyzeTab({
       }
     } finally {
       isStoppingRef.current = false;
-      if (seq === analysisSeqRef.current) {
+      if (mountedRef.current && seq === analysisSeqRef.current) {
         setIsCaptureStopping(false);
         setIsAnalyzing(false);
       }
     }
   };
+
+  const startCapturePolling = (initialMaxSec: number) => {
+    clearPollTimer();
+    let currentMaxSec =
+      initialMaxSec > 0 ? initialMaxSec : MAX_INTERNAL_CAPTURE_SEC;
+    pollTimerRef.current = window.setInterval(() => {
+      if (!mountedRef.current || !isCapturingRef.current || isStoppingRef.current) {
+        return;
+      }
+      const localElapsed = Math.min(
+        currentMaxSec,
+        Math.max(0, (Date.now() - captureStartMsRef.current) / 1000),
+      );
+      setCaptureElapsedSec(localElapsed);
+
+      if (pollInFlightRef.current) {
+        return;
+      }
+      pollInFlightRef.current = true;
+      void getInternalCaptureStatus()
+        .then((status) => {
+          if (!mountedRef.current || !isCapturingRef.current || isStoppingRef.current) {
+            return;
+          }
+          if (status.maxDurationSec > 0) {
+            currentMaxSec = status.maxDurationSec;
+            setCaptureMaxSec(status.maxDurationSec);
+          }
+          if (status.isCapturing) {
+            captureStartMsRef.current = Date.now() - status.elapsedSec * 1000;
+            setCaptureElapsedSec(status.elapsedSec);
+          } else {
+            // Auto-stopped at 45s cap or MediaProjection stopped by system: collect & analyze automatically
+            void finishCaptureAndAnalyze(true);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          pollInFlightRef.current = false;
+        });
+    }, 500);
+  };
+
+  useEffect(() => {
+    if (!isAndroidApp) {
+      return;
+    }
+    let cancelled = false;
+    void checkInternalCaptureSupported()
+      .then((res) => {
+        if (!cancelled && mountedRef.current) {
+          setCaptureSupported(res.supported);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) {
+          setCaptureSupported(false);
+        }
+      });
+
+    void getInternalCaptureStatus()
+      .then((status) => {
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          !status.isCapturing ||
+          isCapturingRef.current ||
+          isStoppingRef.current
+        ) {
+          return;
+        }
+        const maxSec =
+          status.maxDurationSec > 0 ? status.maxDurationSec : MAX_INTERNAL_CAPTURE_SEC;
+        const elapsed =
+          Number.isFinite(status.elapsedSec) && status.elapsedSec > 0
+            ? status.elapsedSec
+            : 0;
+        setCaptureMaxSec(maxSec);
+        setCaptureElapsedSec(elapsed);
+        captureStartMsRef.current = Date.now() - elapsed * 1000;
+        isCapturingRef.current = true;
+        setIsCapturing(true);
+        startCapturePolling(maxSec);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAndroidApp]);
+
+  useEffect(() => {
+    onCaptureStateChange?.(isCapturing);
+  }, [isCapturing, onCaptureStateChange]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearPollTimer();
+      analysisSeqRef.current++;
+      onCaptureStateChangeRef.current?.(false);
+      if (isCapturingRef.current) {
+        isCapturingRef.current = false;
+        void stopInternalCapture().catch(() => undefined);
+      }
+    };
+  }, []);
 
   const handleLoadYouTube = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -302,57 +381,35 @@ export function AnalyzeTab({
     setIsCaptureStarting(true);
 
     try {
+      await onBeforeStartCapture?.();
+      if (!mountedRef.current) {
+        return;
+      }
       const started = await startInternalCapture();
+      if (!mountedRef.current) {
+        void stopInternalCapture().catch(() => undefined);
+        return;
+      }
       const maxSec = started.maxDurationSec > 0 ? started.maxDurationSec : MAX_INTERNAL_CAPTURE_SEC;
       setCaptureMaxSec(maxSec);
       setCaptureElapsedSec(0);
       captureStartMsRef.current = Date.now();
       isCapturingRef.current = true;
       setIsCapturing(true);
-
-      clearPollTimer();
-      pollTimerRef.current = window.setInterval(() => {
-        if (!isCapturingRef.current || isStoppingRef.current) {
-          return;
-        }
-        const localElapsed = Math.min(
-          maxSec,
-          Math.max(0, (Date.now() - captureStartMsRef.current) / 1000),
-        );
-        setCaptureElapsedSec(localElapsed);
-
-        if (pollInFlightRef.current) {
-          return;
-        }
-        pollInFlightRef.current = true;
-        void getInternalCaptureStatus()
-          .then((status) => {
-            if (!isCapturingRef.current || isStoppingRef.current) {
-              return;
-            }
-            if (status.maxDurationSec > 0) {
-              setCaptureMaxSec(status.maxDurationSec);
-            }
-            if (status.isCapturing) {
-              setCaptureElapsedSec(status.elapsedSec);
-            } else {
-              // Auto-stopped at 45s cap or MediaProjection stopped by system: collect & analyze automatically
-              void finishCaptureAndAnalyze(true);
-            }
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            pollInFlightRef.current = false;
-          });
-      }, 500);
+      startCapturePolling(maxSec);
     } catch (error) {
+      if (!mountedRef.current) {
+        return;
+      }
       isCapturingRef.current = false;
       setIsCapturing(false);
       setCaptureError(
         getErrorMessage(error, '내부 오디오 캡처를 시작하지 못했습니다. 권한 설정을 확인해 주세요.'),
       );
     } finally {
-      setIsCaptureStarting(false);
+      if (mountedRef.current) {
+        setIsCaptureStarting(false);
+      }
     }
   };
 

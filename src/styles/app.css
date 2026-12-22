@@ -732,6 +732,8 @@ textarea {
 }
 
 .btn-tone-stop-compact {
+  min-width: 44px;
+  min-height: 44px;
   flex-shrink: 0;
   background: rgba(239, 68, 68, 0.24);
   color: #fecaca;
@@ -740,6 +742,48 @@ textarea {
 
 .btn-tone-stop-compact:hover:not(:disabled) {
   background: rgba(239, 68, 68, 0.38);
+}
+
+.analyze-tab-host[hidden] {
+  display: none !important;
+}
+
+.global-capture-banner {
+  margin-bottom: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.2) 0%, rgba(15, 23, 42, 0.96) 100%);
+  border: 1px solid rgba(248, 113, 113, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.global-capture-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.global-capture-text {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #fecaca;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.global-capture-goto-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* Preset Form Note Helper */
@@ -3273,7 +3317,7 @@ textarea {
 .lug-drumhead-circle {
   position: relative;
   width: 100%;
-  max-width: 192px;
+  max-width: 206px;
   aspect-ratio: 1 / 1;
   margin: 0 auto;
 }
@@ -3318,7 +3362,7 @@ textarea {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: 54%;
+  width: 108px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3329,22 +3373,26 @@ textarea {
 }
 
 .lug-center-prompt {
-  font-size: 0.78rem;
+  font-size: 0.7rem;
   font-weight: 900;
   line-height: 1.2;
+  white-space: nowrap;
   color: var(--accent);
 }
 
 .lug-center-complete {
-  font-size: 0.78rem;
+  font-size: 0.7rem;
   font-weight: 900;
   line-height: 1.2;
+  white-space: nowrap;
   color: var(--status-in-tune-bright);
 }
 
 .lug-center-step {
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
   color: var(--text-muted);
 }
 
@@ -3356,7 +3404,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  font-size: 0.68rem;
+  font-size: 0.65rem;
 }
 
 .lug-center-metric-line {
@@ -3364,6 +3412,8 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 3px;
+  line-height: 1.15;
+  white-space: nowrap;
   color: var(--text-secondary);
 }
 
@@ -3750,7 +3800,7 @@ textarea {
 .modal-sheet {
   width: 100%;
   max-width: 500px;
-  max-height: calc(100dvh - 28px);
+  max-height: calc(100dvh - 28px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);

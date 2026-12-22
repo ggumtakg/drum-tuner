@@ -52,6 +52,10 @@ function getWorkletModuleUrl(): string {
   return `${normalizedBase}pcm-worklet.js`;
 }
 
+function isSuspendedOrInterrupted(state: AudioContextState): boolean {
+  return state === 'suspended' || (state as string) === 'interrupted';
+}
+
 export function createMicError(code: MicErrorCode, cause?: unknown): MicEngineError {
   switch (code) {
     case 'insecure-context':
@@ -136,6 +140,7 @@ export class MicEngine {
   private status: MicEngineStatus = 'idle';
   private captureMode: MicCaptureMode = null;
   private sessionToken = 0;
+  private startPromise: Promise<boolean> | null = null;
 
   private audioContext: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
@@ -198,14 +203,24 @@ export class MicEngine {
     this.analyzer?.reset();
   }
 
-  async start(): Promise<boolean> {
-    if (this.status === 'running' || this.status === 'starting') {
-      return this.status === 'running';
+  start(): Promise<boolean> {
+    if (this.status === 'running') {
+      if (this.audioContext && isSuspendedOrInterrupted(this.audioContext.state)) {
+        return this.audioContext
+          .resume()
+          .then(() => this.status === 'running')
+          .catch(() => false);
+      }
+      return Promise.resolve(true);
+    }
+
+    if (this.status === 'starting' && this.startPromise !== null) {
+      return this.startPromise;
     }
 
     if (typeof window !== 'undefined' && window.isSecureContext === false) {
       this.failWithError(createMicError('insecure-context'));
-      return false;
+      return Promise.resolve(false);
     }
 
     const AudioContextCtor = getAudioContextConstructor();
@@ -216,12 +231,25 @@ export class MicEngine {
       !AudioContextCtor
     ) {
       this.failWithError(createMicError('unsupported'));
-      return false;
+      return Promise.resolve(false);
     }
 
     const token = ++this.sessionToken;
     this.setStatus('starting');
 
+    const promise = this.performStart(token, AudioContextCtor).finally(() => {
+      if (this.startPromise === promise) {
+        this.startPromise = null;
+      }
+    });
+    this.startPromise = promise;
+    return promise;
+  }
+
+  private async performStart(
+    token: number,
+    AudioContextCtor: AudioContextConstructor,
+  ): Promise<boolean> {
     let stream: MediaStream | null = null;
     let ctx: AudioContext | null = null;
 
@@ -233,7 +261,7 @@ export class MicEngine {
         ctx = new AudioContextCtor();
       }
 
-      if (ctx.state === 'suspended') {
+      if (isSuspendedOrInterrupted(ctx.state)) {
         void ctx.resume().catch(() => undefined);
       }
 
@@ -252,7 +280,7 @@ export class MicEngine {
         return false;
       }
 
-      if (ctx.state === 'suspended') {
+      if (isSuspendedOrInterrupted(ctx.state)) {
         await ctx.resume();
       }
 
@@ -379,6 +407,7 @@ export class MicEngine {
 
   stop(): void {
     this.sessionToken++;
+    this.startPromise = null;
     this.teardown('idle');
   }
 

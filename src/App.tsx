@@ -132,9 +132,73 @@ interface ActiveTuningContext {
   lugCount: LugCount;
   targetHz: number;
   toleranceHz: number;
+  activeHead: DrumHeadSide;
+  isDualHead: boolean;
   kitId: string | null;
   kitIndex: number | null;
   kitPresetId: string | null;
+}
+
+export function remapTunedPresetIdsOnDelete(
+  tunedPresetIds: ReadonlySet<string>,
+  kits: readonly DrumKit[],
+  presets: readonly DrumPreset[],
+  deletedPresetId: string,
+): Set<string> {
+  if (tunedPresetIds.size === 0) {
+    return new Set();
+  }
+
+  const validPresetIds = new Set(presets.map((p) => p.id));
+  const kitIndexRemap = new Map<string, Map<number, number>>();
+  for (const kit of kits) {
+    const validSlots = kit.presetIds.filter((pid) => validPresetIds.has(pid));
+    const indexMap = new Map<number, number>();
+    let nextIdx = 0;
+    for (let oldIdx = 0; oldIdx < validSlots.length; oldIdx++) {
+      if (validSlots[oldIdx] !== deletedPresetId) {
+        indexMap.set(oldIdx, nextIdx);
+        nextIdx++;
+      }
+    }
+    kitIndexRemap.set(kit.id, indexMap);
+  }
+
+  const nextSet = new Set<string>();
+  for (const rawKey of tunedPresetIds) {
+    const parts = rawKey.split(':');
+    if (parts.length !== 3 && parts.length !== 4) {
+      continue;
+    }
+    const [kitId, rawIdx, presetId, headSuffix] = parts;
+    if (presetId === deletedPresetId) {
+      continue;
+    }
+    const oldIdx = Number(rawIdx);
+    if (!Number.isInteger(oldIdx) || oldIdx < 0) {
+      continue;
+    }
+    const indexMap = kitIndexRemap.get(kitId);
+    const newIdx = indexMap?.get(oldIdx);
+    if (newIdx === undefined) {
+      continue;
+    }
+    nextSet.add(
+      headSuffix
+        ? `${kitId}:${newIdx}:${presetId}:${headSuffix}`
+        : `${kitId}:${newIdx}:${presetId}`,
+    );
+  }
+
+  return nextSet;
+}
+
+function doesTunedKeyReferencePreset(key: string, presetId: string): boolean {
+  const parts = key.split(':');
+  if (parts.length !== 3 && parts.length !== 4) {
+    return false;
+  }
+  return parts[2] === presetId;
 }
 
 function createEmptyLugSession(): LugSessionState {
@@ -151,14 +215,15 @@ function getErrorMessage(err: unknown): string {
 }
 
 function suggestDualResoHz(batterHz: number, drumType: DrumType): number {
-  const ratio = drumType === 'snare' ? 1.45 : 1.2;
+  const ratio = drumType === 'snare' ? Math.pow(2, 7 / 12) : Math.pow(2, 3 / 12);
   const clamped = Math.max(MIN_TARGET_HZ, Math.min(MAX_TARGET_HZ, batterHz * ratio));
-  return Math.round(clamped);
+  return Math.round(clamped * 10) / 10;
 }
 
 export function App() {
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [activeTab, setActiveTab] = useState<AppTab>('tuner');
+  const [analyzeVisited, setAnalyzeVisited] = useState(false);
   const [tunerMode, setTunerMode] = useState<TunerSubMode>('center');
   const [guideOpen, setGuideOpen] = useState(false);
 
@@ -416,6 +481,8 @@ export function App() {
     lugCount,
     targetHz: activeTargetHz,
     toleranceHz: state.settings.toleranceHz,
+    activeHead,
+    isDualHead,
     kitId: isKitMode && activeKit ? activeKit.id : null,
     kitIndex: isKitMode && activeKit ? safeKitIndex : null,
     kitPresetId: activeKitPreset?.id ?? null,
@@ -426,10 +493,18 @@ export function App() {
     lugCount,
     targetHz: activeTargetHz,
     toleranceHz: state.settings.toleranceHz,
+    activeHead,
+    isDualHead,
     kitId: isKitMode && activeKit ? activeKit.id : null,
     kitIndex: isKitMode && activeKit ? safeKitIndex : null,
     kitPresetId: activeKitPreset?.id ?? null,
   };
+
+  const activeTabRef = useRef<AppTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const isInternalCapturingRef = useRef<boolean>(isInternalCapturing);
+  isInternalCapturingRef.current = isInternalCapturing;
+  const ignoreMicUntilRef = useRef<number>(0);
 
   const lastMeterUpdateRef = useRef<number>(0);
   const micEngineRef = useRef<MicEngine | null>(null);
@@ -437,8 +512,22 @@ export function App() {
   const drumSimulatorRef = useRef<DrumSoundSimulator | null>(null);
   const wakeLockRef = useRef<ScreenWakeLockManager | null>(null);
 
+  useEffect(() => {
+    if (activeTab === 'analyze') {
+      setAnalyzeVisited(true);
+    }
+  }, [activeTab]);
+
+  const handleSelectTab = useCallback((nextTab: AppTab) => {
+    if (nextTab === 'analyze') {
+      setAnalyzeVisited(true);
+    }
+    setActiveTab(nextTab);
+  }, []);
+
   const handleAudioFrame = useCallback((frame: FrameAnalysisResult) => {
     const now = performance.now();
+    const isOnTunerTab = activeTabRef.current === 'tuner';
 
     setIsCalibrating(frame.isCalibrating);
 
@@ -459,7 +548,12 @@ export function App() {
       setCalibrationProgress(0);
     }
 
-    if (frame.hit) {
+    const shouldIgnoreHit =
+      !isOnTunerTab ||
+      Boolean(tonePlayerRef.current?.isPlaying()) ||
+      now < ignoreMicUntilRef.current;
+
+    if (frame.hit && !shouldIgnoreHit) {
       if (frame.hit.status === 'valid' && frame.hit.measuredHz !== null) {
         const measuredHz = frame.hit.measuredHz;
         const ctx = tuningContextRef.current;
@@ -516,7 +610,9 @@ export function App() {
               ctx.toleranceHz,
             );
             if (evalResult.status === 'in-tune') {
-              const key = `${ctx.kitId}:${ctx.kitIndex}:${ctx.kitPresetId}`;
+              const headSide: DrumHeadSide =
+                ctx.isDualHead && ctx.activeHead === 'reso' ? 'reso' : 'batter';
+              const key = `${ctx.kitId}:${ctx.kitIndex}:${ctx.kitPresetId}:${headSide}`;
               setTunedPresetIds((prev) => {
                 if (prev.has(key)) {
                   return prev;
@@ -535,7 +631,7 @@ export function App() {
       }
     }
 
-    if (now - lastMeterUpdateRef.current >= METER_THROTTLE_MS) {
+    if (isOnTunerTab && now - lastMeterUpdateRef.current >= METER_THROTTLE_MS) {
       lastMeterUpdateRef.current = now;
       setMeter({
         levelDb: frame.levelDb,
@@ -588,7 +684,11 @@ export function App() {
 
   // Initialize single ScreenWakeLockManager instance and dispose cleanly on unmount
   useEffect(() => {
-    const wakeLock = new ScreenWakeLockManager();
+    const wakeLock = new ScreenWakeLockManager({
+      onChange: (active) => {
+        setIsWakeLockActive(active);
+      },
+    });
     wakeLockRef.current = wakeLock;
 
     return () => {
@@ -665,9 +765,17 @@ export function App() {
     if (!simulator) {
       return;
     }
+    ignoreMicUntilRef.current = performance.now() + 700;
+    micEngineRef.current?.clearCapture();
     setSimError(null);
     const played = await simulator.playHit(params);
-    if (!played) {
+    if (played) {
+      ignoreMicUntilRef.current = Math.max(
+        ignoreMicUntilRef.current,
+        performance.now() + 700,
+      );
+      micEngineRef.current?.clearCapture();
+    } else {
       setSimError('이 브라우저에서는 타격 미리듣기를 재생할 수 없습니다.');
     }
   }, []);
@@ -679,6 +787,7 @@ export function App() {
     }
     if (player.isPlaying()) {
       player.stop();
+      micEngineRef.current?.clearCapture();
       setIsTonePlaying(false);
       return;
     }
@@ -694,8 +803,40 @@ export function App() {
 
   const handleStopTone = useCallback(() => {
     tonePlayerRef.current?.stop();
+    micEngineRef.current?.clearCapture();
     setIsTonePlaying(false);
   }, []);
+
+  const handleBeforeStartInternalCapture = useCallback(() => {
+    if (tonePlayerRef.current?.isPlaying()) {
+      handleStopTone();
+    }
+    if (micEngineRef.current?.isRunning()) {
+      micEngineRef.current.stop();
+    }
+  }, [handleStopTone]);
+
+  // Auto-stop continuous reference tone & pause microphone when app goes to background
+  useEffect(() => {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') {
+        return;
+      }
+      if (tonePlayerRef.current?.isPlaying()) {
+        handleStopTone();
+      }
+      if (!isInternalCapturingRef.current && micEngineRef.current?.isRunning()) {
+        micEngineRef.current.stop();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [handleStopTone]);
 
   const clearMeasurement = useCallback(() => {
     setHeldHit(null);
@@ -802,6 +943,9 @@ export function App() {
     if (!engine) {
       return;
     }
+    if (tonePlayerRef.current?.isPlaying()) {
+      handleStopTone();
+    }
     setCalibrationNotice(null);
     setMicError(null);
 
@@ -816,7 +960,7 @@ export function App() {
       setIsCalibrating(true);
       setCalibrationProgress(0);
     }
-  }, []);
+  }, [handleStopTone]);
 
   const handleCancelCalibration = useCallback(() => {
     micEngineRef.current?.cancelCalibration();
@@ -902,10 +1046,26 @@ export function App() {
   // Lock free-mode (or center-mode) measured frequency onto active head target and switch to 'center'
   const handleLockMeasuredAsTarget = useCallback(
     (lockedHz: number) => {
+      if (tunerMode === 'free' && !isKitMode) {
+        clearTransientDrumOverrides();
+        setState((prev) =>
+          updateLastSelection(prev, {
+            mode: 'single',
+            activePresetId: null,
+            manualTargetHz: lockedHz,
+            manualResoHz: null,
+            manualDrumType: 'generic',
+            manualSnareWires: false,
+            activeHead: 'batter',
+          }),
+        );
+        setTunerMode('center');
+        return;
+      }
       handleChangeTargetHz(lockedHz);
       setTunerMode('center');
     },
-    [handleChangeTargetHz],
+    [tunerMode, isKitMode, clearTransientDrumOverrides, handleChangeTargetHz],
   );
 
   const handleChangeActiveHead = useCallback(
@@ -1106,12 +1266,14 @@ export function App() {
           snareWires: payload.snareWires,
         });
         setState(next);
-        clearTransientDrumOverrides();
+        if (activePreset?.id === id) {
+          clearTransientDrumOverrides();
+        }
         setTunedPresetIds((prev) => {
           let changed = false;
           const updated = new Set<string>();
           for (const key of prev) {
-            if (key.endsWith(`:${id}`)) {
+            if (doesTunedKeyReferencePreset(key, id)) {
               changed = true;
             } else {
               updated.add(key);
@@ -1124,16 +1286,64 @@ export function App() {
         return getErrorMessage(err);
       }
     },
-    [state, clearTransientDrumOverrides],
+    [state, activePreset?.id, clearTransientDrumOverrides],
   );
 
   const handleDeletePreset = useCallback(
     (id: string) => {
-      clearTransientDrumOverrides();
-      resetAllDrumMeasurements();
-      setState((prev) => deletePreset(prev, id));
+      const isDeletingActivePreset = activePreset?.id === id;
+      if (isDeletingActivePreset) {
+        clearTransientDrumOverrides();
+        resetAllDrumMeasurements();
+      }
+      setTunedPresetIds((prev) =>
+        remapTunedPresetIdsOnDelete(prev, state.kits, state.presets, id),
+      );
+      setState((prev) => {
+        const deletedState = deletePreset(prev, id);
+        if (
+          prev.lastSelection.mode === 'kit' &&
+          prev.lastSelection.activeKitId &&
+          !isDeletingActivePreset
+        ) {
+          const prevValidIds = new Set(prev.presets.map((p) => p.id));
+          const prevKit = prev.kits.find(
+            (k) => k.id === prev.lastSelection.activeKitId,
+          );
+          if (prevKit) {
+            const prevValidSlots = prevKit.presetIds.filter((pid) =>
+              prevValidIds.has(pid),
+            );
+            const clampedPrevIdx = Math.max(
+              0,
+              Math.min(prevValidSlots.length - 1, prev.lastSelection.activeKitIndex),
+            );
+            let removedBefore = 0;
+            for (let idx = 0; idx < clampedPrevIdx; idx++) {
+              if (prevValidSlots[idx] === id) {
+                removedBefore++;
+              }
+            }
+            if (removedBefore > 0) {
+              const nextKitIndex = clampedPrevIdx - removedBefore;
+              const keptPresetId = prevValidSlots[clampedPrevIdx];
+              return updateLastSelection(deletedState, {
+                activeKitIndex: nextKitIndex,
+                activePresetId: keptPresetId,
+              });
+            }
+          }
+        }
+        return deletedState;
+      });
     },
-    [clearTransientDrumOverrides, resetAllDrumMeasurements],
+    [
+      activePreset?.id,
+      state.kits,
+      state.presets,
+      clearTransientDrumOverrides,
+      resetAllDrumMeasurements,
+    ],
   );
 
   const handleSelectPreset = useCallback(
@@ -1202,6 +1412,10 @@ export function App() {
     (id: string, name: string, presetIds: string[]): string | null => {
       try {
         const next = updateKit(state, id, { name, presetIds });
+        if (state.lastSelection.activeKitId === id) {
+          clearTransientDrumOverrides();
+          resetAllDrumMeasurements();
+        }
         setState(next);
         setTunedPresetIds((prev) => {
           let changed = false;
@@ -1220,7 +1434,7 @@ export function App() {
         return getErrorMessage(err);
       }
     },
-    [state],
+    [state, clearTransientDrumOverrides, resetAllDrumMeasurements],
   );
 
   const handleDeleteKit = useCallback(
@@ -1418,6 +1632,22 @@ export function App() {
           />
         )}
 
+        {activeTab !== 'analyze' && isInternalCapturing && (
+          <div className="global-capture-banner" role="status" aria-live="polite">
+            <div className="global-capture-info">
+              <span className="yt-rec-dot" aria-hidden="true" />
+              <span className="global-capture-text">유튜브 구간 오디오 캡처 중</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact global-capture-goto-btn"
+              onClick={() => handleSelectTab('analyze')}
+            >
+              분석 탭으로 이동
+            </button>
+          </div>
+        )}
+
         {activeTab !== 'tuner' && isTonePlaying && (
           <div className="global-tone-banner" role="status" aria-live="polite">
             <div className="global-tone-info">
@@ -1612,14 +1842,17 @@ export function App() {
           />
         )}
 
-        {activeTab === 'analyze' && (
-          <AnalyzeTab
-            onPreviewCandidate={handlePreviewCandidate}
-            onApplyCandidateToTuner={handleApplyCandidateToTuner}
-            onSaveCandidatePreset={handleSaveCandidatePreset}
-            onCaptureStateChange={setIsInternalCapturing}
-            simError={simError}
-          />
+        {(analyzeVisited || activeTab === 'analyze') && (
+          <div className="analyze-tab-host" hidden={activeTab !== 'analyze'}>
+            <AnalyzeTab
+              onPreviewCandidate={handlePreviewCandidate}
+              onApplyCandidateToTuner={handleApplyCandidateToTuner}
+              onSaveCandidatePreset={handleSaveCandidatePreset}
+              onBeforeStartCapture={handleBeforeStartInternalCapture}
+              onCaptureStateChange={setIsInternalCapturing}
+              simError={simError}
+            />
+          </div>
         )}
       </main>
 
@@ -1641,7 +1874,7 @@ export function App() {
         isMicRunning={micStatus === 'running'}
         presetCount={state.presets.length}
         kitCount={state.kits.length}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
       />
     </div>
   );

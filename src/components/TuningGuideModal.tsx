@@ -26,6 +26,53 @@ export interface ModalHistoryWindowLike {
   removeEventListener: (type: string, listener: EventListener) => void;
 }
 
+interface ActiveModalGuardEntry {
+  ignoreNextPopCount: number;
+}
+
+interface WinModalHistoryState {
+  pendingProgrammaticBackCount: number;
+  absorberAttached: boolean;
+  activeGuards: Set<ActiveModalGuardEntry>;
+  absorber: EventListener;
+}
+
+const modalHistoryStateByWin = new WeakMap<
+  ModalHistoryWindowLike,
+  WinModalHistoryState
+>();
+
+function getWinModalHistoryState(win: ModalHistoryWindowLike): WinModalHistoryState {
+  let state = modalHistoryStateByWin.get(win);
+  if (!state) {
+    const created: WinModalHistoryState = {
+      pendingProgrammaticBackCount: 0,
+      absorberAttached: false,
+      activeGuards: new Set(),
+      absorber: () => {
+        if (created.pendingProgrammaticBackCount <= 0) {
+          if (created.absorberAttached) {
+            created.absorberAttached = false;
+            win.removeEventListener('popstate', created.absorber);
+          }
+          return;
+        }
+        created.pendingProgrammaticBackCount--;
+        if (created.pendingProgrammaticBackCount === 0 && created.absorberAttached) {
+          created.absorberAttached = false;
+          win.removeEventListener('popstate', created.absorber);
+        }
+        for (const guard of created.activeGuards) {
+          guard.ignoreNextPopCount++;
+        }
+      },
+    };
+    modalHistoryStateByWin.set(win, created);
+    state = created;
+  }
+  return state;
+}
+
 export function attachModalBackHistoryGuard(
   onPopClose: () => void,
   win: ModalHistoryWindowLike | undefined = typeof window !== 'undefined' ? window : undefined,
@@ -33,6 +80,10 @@ export function attachModalBackHistoryGuard(
   if (!win) {
     return () => undefined;
   }
+
+  const winState = getWinModalHistoryState(win);
+  const guardEntry: ActiveModalGuardEntry = { ignoreNextPopCount: 0 };
+  winState.activeGuards.add(guardEntry);
 
   let closedByPopState = false;
   let cleanedUp = false;
@@ -43,6 +94,10 @@ export function attachModalBackHistoryGuard(
   }
 
   const handlePopState: EventListener = () => {
+    if (guardEntry.ignoreNextPopCount > 0) {
+      guardEntry.ignoreNextPopCount--;
+      return;
+    }
     closedByPopState = true;
     onPopClose();
   };
@@ -54,12 +109,18 @@ export function attachModalBackHistoryGuard(
       return;
     }
     cleanedUp = true;
+    winState.activeGuards.delete(guardEntry);
     win.removeEventListener('popstate', handlePopState);
     if (
       canPushHistory &&
       !closedByPopState &&
       typeof win.history?.back === 'function'
     ) {
+      winState.pendingProgrammaticBackCount++;
+      if (!winState.absorberAttached) {
+        winState.absorberAttached = true;
+        win.addEventListener('popstate', winState.absorber);
+      }
       win.history.back();
     }
   };

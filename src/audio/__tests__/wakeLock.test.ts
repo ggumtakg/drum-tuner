@@ -287,4 +287,60 @@ describe('ScreenWakeLockManager & setNativeKeepScreenOn', () => {
     expect(activeThird.released).toBe(true);
     expect(freshAfterReopen.released).toBe(false);
   });
+
+  it('notifies onChange on acquire, external sentinel release, visibilitychange re-acquisition, deactivate, and dispose', async () => {
+    const sentinels: FakeSentinel[] = [];
+    const fakeDoc = new FakeVisibilityDocument();
+    const notifications: boolean[] = [];
+
+    const manager = new ScreenWakeLockManager({
+      getWakeLockApi: () => ({
+        async request() {
+          const s = new FakeSentinel();
+          sentinels.push(s);
+          return s;
+        },
+      }),
+      documentTarget: fakeDoc,
+      setNativeKeepScreenOn: async () => false,
+      onChange: (hasActiveLock) => {
+        notifications.push(hasActiveLock);
+      },
+    });
+
+    // 1. Initial acquire -> true
+    expect(await manager.setActive(true)).toBe(true);
+    expect(notifications).toEqual([true]);
+
+    // 2. External browser sentinel release (e.g. tab hidden / OS power saver) -> false
+    fakeDoc.setVisibility('hidden');
+    sentinels[0].simulateSystemRelease();
+    expect(manager.hasActiveLock()).toBe(false);
+    expect(notifications).toEqual([true, false]);
+
+    // 3. visibilitychange -> 'visible' automatically re-acquires -> true
+    fakeDoc.setVisibility('visible');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sentinels).toHaveLength(2);
+    expect(manager.hasActiveLock()).toBe(true);
+    expect(notifications).toEqual([true, false, true]);
+
+    // 4. Explicit setActive(false) -> false
+    await manager.setActive(false);
+    expect(notifications).toEqual([true, false, true, false]);
+
+    // 5. Re-acquire -> true, then dispose() -> notifies false once and never fires again
+    await manager.setActive(true);
+    expect(notifications).toEqual([true, false, true, false, true]);
+
+    manager.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notifications).toEqual([true, false, true, false, true, false]);
+
+    await manager.setActive(true);
+    fakeDoc.setVisibility('hidden');
+    fakeDoc.setVisibility('visible');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(notifications).toEqual([true, false, true, false, true, false]);
+  });
 });

@@ -221,6 +221,7 @@ export function detectDrumPitch(
   let promoted = true;
   while (promoted) {
     promoted = false;
+    const bestVal = cmndf[bestTau];
     const bestPower = windowedDtftPower(centered, sampleRate, sampleRate / bestTau);
 
     for (const divisor of [2, 3] as const) {
@@ -249,7 +250,12 @@ export function detectDrumPitch(
         cmndf[localTau] <= cmndf[localTau + 1]
       ) {
         const subPower = windowedDtftPower(centered, sampleRate, sampleRate / localTau);
-        if (subPower >= bestPower * 1.2 || localVal < 0.35) {
+        const bestIsStrongFundamental = bestVal < threshold && bestPower >= subPower * 0.15;
+        const shouldPromote = bestIsStrongFundamental
+          ? localVal <= bestVal + 0.05 && subPower >= bestPower * 1.5
+          : subPower >= bestPower * 1.2 || (bestPower < subPower * 0.15 && localVal < 0.35);
+
+        if (shouldPromote) {
           bestTau = localTau;
           promoted = true;
           break;

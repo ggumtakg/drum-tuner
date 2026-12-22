@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BiquadFilter,
   CascadedBandpassFilter,
   DrumHitAnalyzer,
   NOTE_NAMES,
@@ -319,6 +320,27 @@ describe('biquad & cascaded bandpass filter', () => {
     expect(rms(inBand)).toBeGreaterThan(0.25);
     expect(rms(outBand)).toBeLessThan(0.01);
   });
+
+  it('produces strictly finite outputs without NaN divergence at ultra-low sampleRate = 15', () => {
+    const lp = BiquadFilter.createLowpass(15, 600);
+    const hp = BiquadFilter.createHighpass(15, 30);
+    const bp = new CascadedBandpassFilter(15, 30, 600);
+
+    const input = new Float32Array(256);
+    for (let i = 0; i < input.length; i++) {
+      input[i] = Math.sin((2 * Math.PI * 2 * i) / 15) + (i % 2 === 0 ? 0.25 : -0.25);
+    }
+
+    const lpOut = lp.processBlock(input);
+    const hpOut = hp.processBlock(input);
+    const bpOut = bp.processBlock(input);
+
+    for (let i = 0; i < input.length; i++) {
+      expect(Number.isFinite(lpOut[i])).toBe(true);
+      expect(Number.isFinite(hpOut[i])).toBe(true);
+      expect(Number.isFinite(bpOut[i])).toBe(true);
+    }
+  });
 });
 
 describe('detectDrumPitch (YIN)', () => {
@@ -333,6 +355,49 @@ describe('detectDrumPitch (YIN)', () => {
       expect(result!.confidence).toBeGreaterThan(0.95);
     },
   );
+
+  it('preserves 60 Hz fundamental without octave jump under strong 2x / 2.14x overtone and promotes true fundamental over 50 Hz beat subharmonic', () => {
+    const n = 6720; // 140ms analysis window at 48 kHz
+
+    // 1. Strong 2nd harmonic (60 Hz amp 1.0 + 120 Hz amp 2.2) simulating smartphone mic low-end rolloff
+    const strongHarmonic2 = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / SAMPLE_RATE;
+      strongHarmonic2[i] =
+        1.0 * Math.sin(2 * Math.PI * 60 * t) + 2.2 * Math.sin(2 * Math.PI * 120 * t);
+    }
+    const resHarmonic2 = detectDrumPitch(strongHarmonic2, SAMPLE_RATE);
+    expect(resHarmonic2).not.toBeNull();
+    expect(Math.abs(resHarmonic2!.frequencyHz - 60)).toBeLessThanOrEqual(1.0);
+    expect(resHarmonic2!.confidence).toBeGreaterThanOrEqual(0.8);
+
+    // 2. Strong 2.14x circular-membrane overtone (60 Hz amp 1.0 + 128.4 Hz amp 2.2 with realistic drum decay)
+    const strongInharmonic = synthesizeDrumHit({
+      fundamentalHz: 60,
+      sampleRate: SAMPLE_RATE,
+      durationSec: 0.16,
+      amplitude: 0.4,
+      decaySec: 0.18,
+      overtone1Ratio: 0.35,
+      overtone2Ratio: 2.2,
+      clickAmplitude: 0,
+    }).subarray(Math.round(0.02 * SAMPLE_RATE));
+    const resInharmonic = detectDrumPitch(strongInharmonic, SAMPLE_RATE);
+    expect(resInharmonic).not.toBeNull();
+    expect(Math.abs(resInharmonic!.frequencyHz - 60)).toBeLessThanOrEqual(1.5);
+    expect(resInharmonic!.confidence).toBeGreaterThanOrEqual(0.8);
+
+    // 3. Phantom 50 Hz beat subharmonic (100 Hz fundamental + 150 Hz 1.5x overtone creates 50 Hz beat period)
+    const phantomBeat = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / SAMPLE_RATE;
+      phantomBeat[i] =
+        1.0 * Math.sin(2 * Math.PI * 100 * t) + 0.45 * Math.sin(2 * Math.PI * 150 * t);
+    }
+    const resPhantom = detectDrumPitch(phantomBeat, SAMPLE_RATE);
+    expect(resPhantom).not.toBeNull();
+    expect(Math.abs(resPhantom!.frequencyHz - 100)).toBeLessThanOrEqual(1.0);
+  });
 });
 
 describe('DrumHitAnalyzer', () => {

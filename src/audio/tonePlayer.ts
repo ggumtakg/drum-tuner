@@ -134,6 +134,10 @@ function safeStopOsc(osc: ToneOscillatorNodeLike, when?: number): void {
   }
 }
 
+function isSuspendedOrInterrupted(state: AudioContextState): boolean {
+  return state === 'suspended' || (state as string) === 'interrupted';
+}
+
 export class TonePlayer {
   private readonly createAudioContext: () => ToneAudioContextLike | null;
   private readonly masterGainLevel: number;
@@ -145,6 +149,8 @@ export class TonePlayer {
   private currentFrequencyHz: number | null = null;
   private disposed = false;
   private sessionToken = 0;
+  private startPromise: Promise<boolean> | null = null;
+  private pendingFrequencyHz: number | null = null;
 
   constructor(options: TonePlayerOptions = {}) {
     this.createAudioContext = options.createAudioContext ?? defaultCreateAudioContext;
@@ -162,29 +168,60 @@ export class TonePlayer {
     return this.currentFrequencyHz;
   }
 
-  async start(frequencyHz: number): Promise<boolean> {
+  start(frequencyHz: number): Promise<boolean> {
     if (this.disposed || !Number.isFinite(frequencyHz) || frequencyHz <= 0) {
-      return false;
+      return Promise.resolve(false);
+    }
+
+    if (this.startPromise !== null) {
+      this.pendingFrequencyHz = frequencyHz;
+      return this.startPromise;
     }
 
     if (this.playing && this.voice && this.audioContext && this.audioContext.state !== 'closed') {
+      if (!isSuspendedOrInterrupted(this.audioContext.state)) {
+        this.setFrequency(frequencyHz);
+        return Promise.resolve(true);
+      }
+
+      this.pendingFrequencyHz = frequencyHz;
       const token = ++this.sessionToken;
-      if (this.audioContext.state === 'suspended') {
+      const ctx = this.audioContext;
+      const resumePromise = (async (): Promise<boolean> => {
         try {
-          await this.audioContext.resume();
+          await ctx.resume();
         } catch {
           return false;
         }
-      }
-      if (this.disposed || token !== this.sessionToken || !this.playing || !this.voice) {
-        return false;
-      }
-      this.setFrequency(frequencyHz);
-      return true;
+        if (this.disposed || token !== this.sessionToken || !this.playing || !this.voice) {
+          return false;
+        }
+        this.setFrequency(this.pendingFrequencyHz ?? frequencyHz);
+        return true;
+      })().finally(() => {
+        if (this.startPromise === resumePromise) {
+          this.startPromise = null;
+          this.pendingFrequencyHz = null;
+        }
+      });
+
+      this.startPromise = resumePromise;
+      return resumePromise;
     }
 
+    this.pendingFrequencyHz = frequencyHz;
     const token = ++this.sessionToken;
+    const startupPromise = this.performColdStart(token, frequencyHz).finally(() => {
+      if (this.startPromise === startupPromise) {
+        this.startPromise = null;
+        this.pendingFrequencyHz = null;
+      }
+    });
+    this.startPromise = startupPromise;
+    return startupPromise;
+  }
 
+  private async performColdStart(token: number, fallbackHz: number): Promise<boolean> {
     let ctx = this.audioContext;
     if (!ctx || ctx.state === 'closed') {
       try {
@@ -198,7 +235,7 @@ export class TonePlayer {
       this.audioContext = ctx;
     }
 
-    if (ctx.state === 'suspended') {
+    if (isSuspendedOrInterrupted(ctx.state)) {
       try {
         await ctx.resume();
       } catch {
@@ -210,8 +247,9 @@ export class TonePlayer {
       return false;
     }
 
+    const targetHz = this.pendingFrequencyHz ?? fallbackHz;
     const now = ctx.currentTime;
-    const gains = computeHarmonicGains(frequencyHz);
+    const gains = computeHarmonicGains(targetHz);
 
     const masterGain = ctx.createGain();
     masterGain.gain.setValueAtTime(0, now);
@@ -220,21 +258,21 @@ export class TonePlayer {
 
     const fundamentalOsc = ctx.createOscillator();
     fundamentalOsc.type = 'sine';
-    fundamentalOsc.frequency.setValueAtTime(frequencyHz, now);
+    fundamentalOsc.frequency.setValueAtTime(targetHz, now);
 
     const fundamentalGain = ctx.createGain();
     fundamentalGain.gain.setValueAtTime(gains.fundamental, now);
 
     const harmonic2Osc = ctx.createOscillator();
     harmonic2Osc.type = 'sine';
-    harmonic2Osc.frequency.setValueAtTime(frequencyHz * 2, now);
+    harmonic2Osc.frequency.setValueAtTime(targetHz * 2, now);
 
     const harmonic2Gain = ctx.createGain();
     harmonic2Gain.gain.setValueAtTime(gains.harmonic2, now);
 
     const harmonic3Osc = ctx.createOscillator();
     harmonic3Osc.type = 'sine';
-    harmonic3Osc.frequency.setValueAtTime(frequencyHz * 3, now);
+    harmonic3Osc.frequency.setValueAtTime(targetHz * 3, now);
 
     const harmonic3Gain = ctx.createGain();
     harmonic3Gain.gain.setValueAtTime(gains.harmonic3, now);
@@ -264,15 +302,18 @@ export class TonePlayer {
       cleanupTimer: null,
     };
     this.playing = true;
-    this.currentFrequencyHz = frequencyHz;
+    this.currentFrequencyHz = targetHz;
     return true;
   }
 
   setFrequency(frequencyHz: number): void {
-    if (!this.playing || !this.voice || !this.audioContext) {
+    if (!Number.isFinite(frequencyHz) || frequencyHz <= 0) {
       return;
     }
-    if (!Number.isFinite(frequencyHz) || frequencyHz <= 0) {
+    if (this.startPromise !== null) {
+      this.pendingFrequencyHz = frequencyHz;
+    }
+    if (!this.playing || !this.voice || !this.audioContext) {
       return;
     }
 
@@ -316,6 +357,8 @@ export class TonePlayer {
 
   stop(): void {
     this.sessionToken++;
+    this.startPromise = null;
+    this.pendingFrequencyHz = null;
     this.playing = false;
     this.currentFrequencyHz = null;
 
@@ -355,6 +398,8 @@ export class TonePlayer {
   dispose(): void {
     this.disposed = true;
     this.sessionToken++;
+    this.startPromise = null;
+    this.pendingFrequencyHz = null;
     this.playing = false;
     this.currentFrequencyHz = null;
 

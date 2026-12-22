@@ -129,7 +129,9 @@ export class BiquadFilter {
 
   updateCutoff(cutoffHz: number, q: number = BUTTERWORTH_Q): void {
     const nyquist = this.sampleRate * 0.5;
-    const safeCutoff = clamp(cutoffHz, 10, nyquist * 0.9);
+    const maxCutoff = Math.max(1e-3, nyquist * 0.9);
+    const minCutoff = Math.min(10, maxCutoff * 0.5);
+    const safeCutoff = clamp(cutoffHz, minCutoff, maxCutoff);
     const safeQ = clamp(q, 0.25, 10);
 
     const omega = (2 * Math.PI * safeCutoff) / this.sampleRate;

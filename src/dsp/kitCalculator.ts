@@ -61,16 +61,16 @@ export interface CalculatedKitDrum {
 
 const PLAN_MIN_TARGET_HZ = 30;
 const PLAN_MAX_TARGET_HZ = 600;
-const DEFAULT_SNARE_RESO_RATIO = 1.48;
+const SNARE_RESO_PERFECT_FIFTH_RATIO = Math.pow(2, 7 / 12);
 
 export const KIT_TEMPLATES: readonly KitTemplateSpec[] = [
   {
     id: '4pc',
     label: '4기통 표준 (킥 + 탐 2 + 스네어)',
     description: '22" 킥 · 16" 플로어탐 · 12" 랙탐 · 14" 스네어',
-    defaultBaseFloorTomHz: 87.3,
-    defaultKickHz: 60,
-    defaultSnareBatterHz: 230,
+    defaultBaseFloorTomHz: 82.4,
+    defaultKickHz: 55,
+    defaultSnareBatterHz: 233.1,
     defaultIntervalId: 'perfect4',
     drums: [
       { name: '킥 22"', sizeInches: 22, drumType: 'kick' },
@@ -84,9 +84,9 @@ export const KIT_TEMPLATES: readonly KitTemplateSpec[] = [
     label: '5기통 표준 (킥 + 탐 3 + 스네어)',
     description: '22" 킥 · 16" 플로어탐 · 12"/10" 랙탐 · 14" 스네어',
     defaultBaseFloorTomHz: 82.4,
-    defaultKickHz: 58,
-    defaultSnareBatterHz: 230,
-    defaultIntervalId: 'major3',
+    defaultKickHz: 55,
+    defaultSnareBatterHz: 233.1,
+    defaultIntervalId: 'perfect4',
     drums: [
       { name: '킥 22"', sizeInches: 22, drumType: 'kick' },
       { name: '플로어탐 16"', sizeInches: 16, drumType: 'tom', tomStep: 0 },
@@ -101,7 +101,7 @@ export const KIT_TEMPLATES: readonly KitTemplateSpec[] = [
     description: '22" 킥 · 16"/14" 플로어탐 · 12"/10" 랙탐 · 14" 스네어',
     defaultBaseFloorTomHz: 73.4,
     defaultKickHz: 55,
-    defaultSnareBatterHz: 235,
+    defaultSnareBatterHz: 233.1,
     defaultIntervalId: 'minor3',
     drums: [
       { name: '킥 22"', sizeInches: 22, drumType: 'kick' },
@@ -261,7 +261,7 @@ export function calculateDrumKitPlan(
       resoHz =
         options.resoFeelId === 'single'
           ? null
-          : clampAndRoundHz(rawSnareResoHz ?? Math.round(targetHz * DEFAULT_SNARE_RESO_RATIO));
+          : clampAndRoundHz(rawSnareResoHz ?? targetHz * SNARE_RESO_PERFECT_FIFTH_RATIO);
       snareWires = true;
     }
 

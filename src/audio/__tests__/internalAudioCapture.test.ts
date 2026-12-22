@@ -3,6 +3,7 @@ import {
   buildYouTubeEmbedUrl,
   decodePcm16WavBase64,
   extractYouTubeVideoId,
+  saveNativeJsonFile,
 } from '../internalAudioCapture.ts';
 
 function encodeBytesToBase64(bytes: Uint8Array): string {
@@ -217,5 +218,13 @@ describe('decodePcm16WavBase64', () => {
     // Truncated data payload
     const truncated = valid.slice(0, valid.length - 2);
     expect(() => decodePcm16WavBase64(encodeBytesToBase64(truncated))).toThrow();
+  });
+});
+
+describe('saveNativeJsonFile', () => {
+  it('returns { saved: false } safely on non-Android environments', async () => {
+    await expect(saveNativeJsonFile('backup.json', '{"version":1}')).resolves.toEqual({
+      saved: false,
+    });
   });
 });

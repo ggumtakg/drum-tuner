@@ -290,7 +290,7 @@ export function LugTunerPanel({
                   {selectedLug}번 러그 앞을 치세요
                 </strong>
                 <span className="lug-center-step tabular">
-                  별 패턴 {currentStarStep}/{lugCount} · 측정 {evaluation.measuredCount}/{lugCount}
+                  별 패턴 {currentStarStep}/{lugCount} · {evaluation.measuredCount}/{lugCount}
                 </span>
               </>
             )}
