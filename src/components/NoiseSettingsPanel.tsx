@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { computeBandpassRange } from '../dsp/index.ts';
+import { computeBandpassRange, type BandpassRange } from '../dsp/index.ts';
 import {
   MAX_GATE_THRESHOLD_DB,
   MAX_TARGET_FILTER_SPAN_PCT,
@@ -13,6 +13,8 @@ import {
 export interface NoiseSettingsPanelProps {
   settings: TunerSettings;
   targetHz: number;
+  activeCustomBand?: BandpassRange | null;
+  customBandModeLabel?: string | null;
   isCalibrating: boolean;
   calibrationProgress: number;
   calibrationNotice: string | null;
@@ -26,6 +28,8 @@ const QUICK_TOLERANCES = [0.5, 1.0, 2.0] as const;
 export function NoiseSettingsPanel({
   settings,
   targetHz,
+  activeCustomBand = null,
+  customBandModeLabel = null,
   isCalibrating,
   calibrationProgress,
   calibrationNotice,
@@ -35,13 +39,20 @@ export function NoiseSettingsPanel({
 }: NoiseSettingsPanelProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const activeBand = computeBandpassRange({
+  const centerBand = computeBandpassRange({
     targetHz,
     targetFilterEnabled: settings.targetFilterEnabled,
     targetFilterSpanPct: settings.targetFilterSpanPct,
   });
+  const effectiveBand = activeCustomBand ?? centerBand;
 
   const progressPct = Math.round(Math.max(0, Math.min(1, calibrationProgress)) * 100);
+
+  const bandSummaryLabel = activeCustomBand
+    ? `${Math.round(effectiveBand.lowHz)}~${Math.round(effectiveBand.highHz)}Hz`
+    : settings.targetFilterEnabled
+      ? `±${settings.targetFilterSpanPct}%`
+      : 'OFF';
 
   return (
     <section className="card settings-panel" aria-label="소음 억제 및 튜닝 설정">
@@ -54,8 +65,7 @@ export function NoiseSettingsPanel({
         <div className="settings-toggle-info">
           <strong>소음 · 튜닝 설정</strong>
           <span className="settings-summary-text tabular">
-            게이트 {settings.gateThresholdDb}dB · 대역필터{' '}
-            {settings.targetFilterEnabled ? `±${settings.targetFilterSpanPct}%` : 'OFF'} · ±
+            게이트 {settings.gateThresholdDb}dB · 대역 {bandSummaryLabel} · ±
             {settings.toleranceHz.toFixed(1)}Hz
           </span>
         </div>
@@ -144,10 +154,15 @@ export function NoiseSettingsPanel({
           <div className="setting-group">
             <div className="setting-row-between">
               <div>
-                <div className="setting-label">목표 주파수 대역 필터</div>
+                <div className="setting-label">목표 주파수 대역 필터 (센터 조율)</div>
                 <p className="setting-help tabular">
-                  통과 대역: {Math.round(activeBand.lowHz)} ~ {Math.round(activeBand.highHz)} Hz
-                  {settings.targetFilterEnabled ? ' (목표 집중)' : ' (전체 드럼 대역)'}
+                  현재 통과 대역: {Math.round(effectiveBand.lowHz)} ~{' '}
+                  {Math.round(effectiveBand.highHz)} Hz
+                  {activeCustomBand
+                    ? ` (${customBandModeLabel ?? '모드 자동 대역'})`
+                    : settings.targetFilterEnabled
+                      ? ' (목표 집중)'
+                      : ' (전체 드럼 대역)'}
                 </p>
               </div>
               <button
@@ -170,7 +185,7 @@ export function NoiseSettingsPanel({
               <div className="setting-sub-control">
                 <div className="setting-row-between">
                   <label htmlFor="filter-span-slider" className="setting-sub-label">
-                    필터 대역 폭
+                    센터 필터 대역 폭
                   </label>
                   <strong className="setting-value tabular">
                     ±{settings.targetFilterSpanPct}%

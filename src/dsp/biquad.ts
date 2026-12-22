@@ -16,9 +16,18 @@ export const DEFAULT_DRUM_BAND: BandpassRange = {
   highHz: 600,
 };
 
+export const LUG_DRUM_BAND: BandpassRange = {
+  lowHz: 45,
+  highHz: 850,
+};
+
 const TARGET_BAND_MIN_HZ = 30;
 const TARGET_BAND_MAX_HZ = 650;
 const MIN_BANDWIDTH_HZ = 25;
+const LUG_BAND_MIN_HZ = 45;
+const LUG_BAND_MAX_HZ = 850;
+const LUG_MIN_BANDWIDTH_HZ = 30;
+const DEFAULT_LUG_SPAN_PCT = 35;
 const BUTTERWORTH_Q = Math.SQRT1_2;
 
 function clamp(value: number, min: number, max: number): number {
@@ -45,6 +54,42 @@ export function computeBandpassRange(options: TargetBandOptions): BandpassRange 
     lowHz = Math.max(TARGET_BAND_MIN_HZ, center - halfBand);
     highHz = Math.min(TARGET_BAND_MAX_HZ, lowHz + MIN_BANDWIDTH_HZ);
     lowHz = Math.max(TARGET_BAND_MIN_HZ, highHz - MIN_BANDWIDTH_HZ);
+  }
+
+  return { lowHz, highHz };
+}
+
+/**
+ * Computes the active bandpass range for lug pitch-matching mode (45~850 Hz),
+ * optionally focused around a reference lug frequency with a guaranteed >= 30 Hz bandwidth.
+ */
+export function computeLugBandpassRange(
+  referenceHz?: number | null,
+  spanPct?: number,
+): BandpassRange {
+  if (
+    referenceHz === undefined ||
+    referenceHz === null ||
+    !Number.isFinite(referenceHz) ||
+    referenceHz <= 0
+  ) {
+    return { ...LUG_DRUM_BAND };
+  }
+
+  const resolvedSpanPct =
+    spanPct !== undefined && Number.isFinite(spanPct)
+      ? clamp(spanPct, 5, 80)
+      : DEFAULT_LUG_SPAN_PCT;
+  const fraction = resolvedSpanPct / 100;
+  let lowHz = Math.max(LUG_BAND_MIN_HZ, referenceHz * (1 - fraction));
+  let highHz = Math.min(LUG_BAND_MAX_HZ, referenceHz * (1 + fraction));
+
+  if (highHz - lowHz < LUG_MIN_BANDWIDTH_HZ) {
+    const center = clamp(referenceHz, LUG_BAND_MIN_HZ, LUG_BAND_MAX_HZ);
+    const halfBand = LUG_MIN_BANDWIDTH_HZ / 2;
+    lowHz = Math.max(LUG_BAND_MIN_HZ, center - halfBand);
+    highHz = Math.min(LUG_BAND_MAX_HZ, lowHz + LUG_MIN_BANDWIDTH_HZ);
+    lowHz = Math.max(LUG_BAND_MIN_HZ, highHz - LUG_MIN_BANDWIDTH_HZ);
   }
 
   return { lowHz, highHz };

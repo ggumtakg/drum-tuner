@@ -9,11 +9,30 @@ export interface PitchDetectionResult {
   confidence: number;
 }
 
+export interface SpectralPeak {
+  frequencyHz: number;
+  relativeAmplitude: number;
+  ratioToFundamental: number;
+}
+
+export interface SpectralPeakOptions {
+  minHz?: number;
+  maxHz?: number;
+  maxPeaks?: number;
+  minPeakSpacingHz?: number;
+  minRelativeAmplitude?: number;
+}
+
 const DEFAULT_MIN_HZ = 35;
 const DEFAULT_MAX_HZ = 600;
 const DEFAULT_THRESHOLD = 0.25;
 const MIN_SIGNAL_RMS = 1e-6;
 const GOLDEN_RATIO_CONJ = 0.6180339887498949;
+const DEFAULT_PEAK_MIN_HZ = 30;
+const DEFAULT_PEAK_MAX_HZ = 900;
+const DEFAULT_MAX_PEAKS = 3;
+const DEFAULT_MIN_PEAK_SPACING_HZ = 18;
+const DEFAULT_MIN_RELATIVE_AMPLITUDE = 0.12;
 
 /**
  * Evaluates squared magnitude of the Hann-windowed DTFT at an arbitrary frequency.
@@ -267,4 +286,260 @@ export function detectDrumPitch(
     frequencyHz,
     confidence,
   };
+}
+
+function prewindowedDtftMagnitude(
+  windowedSamples: Float32Array,
+  sampleRate: number,
+  freqHz: number,
+): number {
+  const n = windowedSamples.length;
+  const omega = (2 * Math.PI * freqHz) / sampleRate;
+  const cosStep = Math.cos(omega);
+  const sinStep = Math.sin(omega);
+
+  let cosVal = 1;
+  let sinVal = 0;
+  let re = 0;
+  let im = 0;
+
+  for (let i = 0; i < n; i++) {
+    const x = windowedSamples[i];
+    re += x * cosVal;
+    im -= x * sinVal;
+
+    const nextCos = cosVal * cosStep - sinVal * sinStep;
+    const nextSin = sinVal * cosStep + cosVal * sinStep;
+    cosVal = nextCos;
+    sinVal = nextSin;
+  }
+
+  return Math.sqrt(re * re + im * im);
+}
+
+function nextPowerOfTwo(target: number): number {
+  let size = 1024;
+  while (size < target && size < 65536) {
+    size <<= 1;
+  }
+  return size;
+}
+
+function runRadix2FftInPlace(re: Float64Array, im: Float64Array): void {
+  const n = re.length;
+  let j = 0;
+  for (let i = 1; i < n; i++) {
+    let bit = n >> 1;
+    while ((j & bit) !== 0) {
+      j ^= bit;
+      bit >>= 1;
+    }
+    j ^= bit;
+    if (i < j) {
+      const tmpRe = re[i];
+      re[i] = re[j];
+      re[j] = tmpRe;
+      const tmpIm = im[i];
+      im[i] = im[j];
+      im[j] = tmpIm;
+    }
+  }
+
+  for (let len = 2; len <= n; len <<= 1) {
+    const halfLen = len >> 1;
+    const angle = (-2 * Math.PI) / len;
+    const wStepRe = Math.cos(angle);
+    const wStepIm = Math.sin(angle);
+
+    for (let start = 0; start < n; start += len) {
+      let wRe = 1;
+      let wIm = 0;
+      for (let k = 0; k < halfLen; k++) {
+        const evenIdx = start + k;
+        const oddIdx = evenIdx + halfLen;
+        const tRe = wRe * re[oddIdx] - wIm * im[oddIdx];
+        const tIm = wRe * im[oddIdx] + wIm * re[oddIdx];
+
+        re[oddIdx] = re[evenIdx] - tRe;
+        im[oddIdx] = im[evenIdx] - tIm;
+        re[evenIdx] += tRe;
+        im[evenIdx] += tIm;
+
+        const nextWRe = wRe * wStepRe - wIm * wStepIm;
+        wIm = wRe * wStepIm + wIm * wStepRe;
+        wRe = nextWRe;
+      }
+    }
+  }
+}
+
+/**
+ * Extracts the fundamental peak (relativeAmplitude = 1) and up to (maxPeaks - 1) dominant
+ * resonance/overtone peaks from a Hann-windowed capture buffer across [30, 900] Hz.
+ */
+export function extractSpectralPeaks(
+  samples: Float32Array,
+  sampleRate: number,
+  fundamentalHz: number,
+  options: SpectralPeakOptions = {},
+): SpectralPeak[] {
+  if (
+    !Number.isFinite(sampleRate) ||
+    sampleRate <= 0 ||
+    !Number.isFinite(fundamentalHz) ||
+    fundamentalHz <= 0
+  ) {
+    return [];
+  }
+
+  const rawLength = samples.length;
+  if (rawLength < 32) {
+    return [];
+  }
+
+  const minHz = Math.max(20, options.minHz ?? DEFAULT_PEAK_MIN_HZ);
+  const maxHz = Math.min(sampleRate * 0.45, options.maxHz ?? DEFAULT_PEAK_MAX_HZ);
+  if (maxHz <= minHz) {
+    return [];
+  }
+
+  const maxPeaks = Math.max(1, Math.floor(options.maxPeaks ?? DEFAULT_MAX_PEAKS));
+  const minPeakSpacingHz = Math.max(1, options.minPeakSpacingHz ?? DEFAULT_MIN_PEAK_SPACING_HZ);
+  const minRelativeAmplitude = Math.max(
+    0.01,
+    options.minRelativeAmplitude ?? DEFAULT_MIN_RELATIVE_AMPLITUDE,
+  );
+
+  const length = Math.min(rawLength, 65536);
+  let mean = 0;
+  for (let i = 0; i < length; i++) {
+    const s = samples[i];
+    if (Number.isFinite(s)) {
+      mean += s;
+    }
+  }
+  mean /= length;
+
+  const windowed = new Float32Array(length);
+  const hannStep = (2 * Math.PI) / (length - 1);
+  let sumSq = 0;
+  for (let i = 0; i < length; i++) {
+    const raw = Number.isFinite(samples[i]) ? samples[i] - mean : 0;
+    sumSq += raw * raw;
+    const w = 0.5 * (1 - Math.cos(hannStep * i));
+    windowed[i] = raw * w;
+  }
+
+  const rms = Math.sqrt(sumSq / length);
+  if (!Number.isFinite(rms) || rms < MIN_SIGNAL_RMS) {
+    return [];
+  }
+
+  const nyquistGuard = sampleRate * 0.45;
+  let fundAmp = 0;
+  for (const scale of [0.975, 0.99, 1.0, 1.01, 1.025]) {
+    const probeHz = fundamentalHz * scale;
+    if (probeHz >= 10 && probeHz <= nyquistGuard) {
+      const mag = prewindowedDtftMagnitude(windowed, sampleRate, probeHz);
+      if (mag > fundAmp) {
+        fundAmp = mag;
+      }
+    }
+  }
+
+  if (!Number.isFinite(fundAmp) || fundAmp <= 1e-9) {
+    return [];
+  }
+
+  const fundamentalPeak: SpectralPeak = {
+    frequencyHz: Math.round(fundamentalHz * 10) / 10,
+    relativeAmplitude: 1,
+    ratioToFundamental: 1,
+  };
+
+  if (maxPeaks === 1) {
+    return [fundamentalPeak];
+  }
+
+  const fftSize = nextPowerOfTwo(Math.max(16384, length * 2));
+  const re = new Float64Array(fftSize);
+  const im = new Float64Array(fftSize);
+  for (let i = 0; i < length; i++) {
+    re[i] = windowed[i];
+  }
+  runRadix2FftInPlace(re, im);
+
+  const halfFft = fftSize >> 1;
+  const kStart = Math.max(1, Math.floor((minHz * fftSize) / sampleRate) - 1);
+  const kEnd = Math.min(halfFft - 1, Math.ceil((maxHz * fftSize) / sampleRate) + 1);
+  if (kEnd - kStart < 2) {
+    return [fundamentalPeak];
+  }
+
+  const magCount = kEnd - kStart + 1;
+  const mags = new Float64Array(magCount);
+  for (let k = kStart; k <= kEnd; k++) {
+    mags[k - kStart] = Math.hypot(re[k], im[k]);
+  }
+
+  const candidates: Array<{ frequencyHz: number; amp: number; relAmp: number }> = [];
+  for (let idx = 1; idx < magCount - 1; idx++) {
+    const m0 = mags[idx - 1];
+    const m1 = mags[idx];
+    const m2 = mags[idx + 1];
+    if (!(m1 > m0 && m1 >= m2)) {
+      continue;
+    }
+
+    const bin = kStart + idx;
+    const denom = 2 * (m0 - 2 * m1 + m2);
+    let shift = 0;
+    if (Math.abs(denom) > 1e-12) {
+      shift = Math.max(-1, Math.min(1, (m0 - m2) / denom));
+    }
+
+    const refinedHz = ((bin + shift) * sampleRate) / fftSize;
+    if (refinedHz < minHz || refinedHz > maxHz) {
+      continue;
+    }
+    if (Math.abs(refinedHz - fundamentalHz) < minPeakSpacingHz) {
+      continue;
+    }
+
+    const exactAmp = prewindowedDtftMagnitude(windowed, sampleRate, refinedHz);
+    const relAmp = exactAmp / fundAmp;
+    if (relAmp >= minRelativeAmplitude) {
+      candidates.push({
+        frequencyHz: refinedHz,
+        amp: exactAmp,
+        relAmp,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.amp - a.amp);
+
+  const selectedFreqs: number[] = [fundamentalHz];
+  const selectedPeaks: SpectralPeak[] = [fundamentalPeak];
+
+  for (const cand of candidates) {
+    if (selectedPeaks.length >= maxPeaks) {
+      break;
+    }
+    const isTooClose = selectedFreqs.some(
+      (existingHz) => Math.abs(cand.frequencyHz - existingHz) < minPeakSpacingHz,
+    );
+    if (isTooClose) {
+      continue;
+    }
+
+    selectedFreqs.push(cand.frequencyHz);
+    selectedPeaks.push({
+      frequencyHz: Math.round(cand.frequencyHz * 10) / 10,
+      relativeAmplitude: Math.round(cand.relAmp * 1000) / 1000,
+      ratioToFundamental: Math.round((cand.frequencyHz / fundamentalHz) * 100) / 100,
+    });
+  }
+
+  return selectedPeaks;
 }

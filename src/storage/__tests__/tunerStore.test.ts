@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { calculateDrumKitPlan } from '../../dsp/index.ts';
 import {
+  BACKUP_FORMAT,
   STORAGE_KEY,
   addKit,
+  addKitWithPresets,
   addPreset,
   deleteKit,
   deletePreset,
+  exportBackupJson,
+  importBackupJson,
   loadState,
   saveState,
   updateKit,
@@ -402,5 +407,151 @@ describe('tunerStore', () => {
     // Clearing manualResoHz forces activeHead back to 'batter'
     state = updateLastSelection(state, { manualResoHz: null });
     expect(state.lastSelection.activeHead).toBe('batter');
+  });
+
+  it('atomically creates a kit and all its presets via addKitWithPresets and rejects partial invalid batches', () => {
+    const initial = loadState(createMemoryStorage());
+    const plan = calculateDrumKitPlan({
+      templateId: '5pc',
+      baseFloorTomHz: 82.4,
+      intervalId: 'major3',
+      resoFeelId: 'reso-higher',
+    });
+
+    const created = addKitWithPresets(initial, {
+      kitName: '  스튜디오 5기통  ',
+      drums: plan,
+      now: 9000,
+    });
+
+    expect(created.presets).toHaveLength(5);
+    expect(created.kit.name).toBe('스튜디오 5기통');
+    expect(created.kit.presetIds).toEqual(created.presets.map((p) => p.id));
+    expect(created.state.presets).toHaveLength(initial.presets.length + 5);
+    expect(created.state.kits).toHaveLength(initial.kits.length + 1);
+
+    // Atomic validation: if any single drum in the batch is invalid, throws without mutating state
+    expect(() =>
+      addKitWithPresets(initial, {
+        kitName: '손상된 세트',
+        drums: [
+          { name: '정상 킥', targetHz: 60, drumType: 'kick' },
+          { name: '범위초과 탐', targetHz: 850, drumType: 'tom' },
+        ],
+      }),
+    ).toThrow();
+    expect(() =>
+      addKitWithPresets(initial, {
+        kitName: '빈 드럼셋',
+        drums: [],
+      }),
+    ).toThrow();
+    expect(initial.presets).toHaveLength(4);
+    expect(initial.kits).toHaveLength(1);
+  });
+
+  it('exports and imports JSON backups in replace and merge modes with collision-safe ID remapping', () => {
+    let sourceState = loadState(createMemoryStorage());
+    sourceState = addPreset(sourceState, {
+      id: 'preset-custom-snare',
+      name: '커스텀 브라스 스네어',
+      targetHz: 245,
+      resoHz: 360,
+      drumType: 'snare',
+      now: 10000,
+    });
+    sourceState = addKit(sourceState, {
+      id: 'kit-custom-live',
+      name: '공연용 세트',
+      presetIds: ['preset-kick', 'preset-custom-snare'],
+      now: 10000,
+    });
+    sourceState = updateSettings(sourceState, {
+      toleranceHz: 0.8,
+      gateThresholdDb: -30,
+    });
+
+    const backupJson = exportBackupJson(sourceState, 1234567890);
+    const parsedBackup = JSON.parse(backupJson) as { format: string; version: number };
+    expect(parsedBackup.format).toBe(BACKUP_FORMAT);
+    expect(parsedBackup.version).toBe(1);
+
+    // 1. Replace mode restores exact presets, kits, and valid settings
+    const freshTarget = loadState(createMemoryStorage());
+    const replaced = importBackupJson(freshTarget, backupJson, 'replace', 20000);
+    expect(replaced.importedPresetCount).toBe(5);
+    expect(replaced.importedKitCount).toBe(2);
+    expect(replaced.state.presets.map((p) => p.id)).toEqual(
+      sourceState.presets.map((p) => p.id),
+    );
+    expect(replaced.state.kits.map((k) => k.id)).toEqual(sourceState.kits.map((k) => k.id));
+    expect(replaced.state.settings.toleranceHz).toBe(0.8);
+    expect(replaced.state.settings.gateThresholdDb).toBe(-30);
+
+    // Also accepts raw drum_tuner_v1 object without 'format' wrapper and preserves current settings when omitted
+    const rawV1WithoutSettings = JSON.stringify({
+      version: 1,
+      presets: [{ id: 'raw-p1', name: '단독 탐', targetHz: 125, drumType: 'tom' }],
+      kits: [{ id: 'raw-k1', name: '단독 세트', presetIds: ['raw-p1'] }],
+    });
+    const replacedRaw = importBackupJson(replaced.state, rawV1WithoutSettings, 'replace', 21000);
+    expect(replacedRaw.state.presets).toHaveLength(1);
+    expect(replacedRaw.state.kits[0].presetIds).toEqual(['raw-p1']);
+    expect(replacedRaw.state.settings.toleranceHz).toBe(0.8);
+
+    // 2. Merge mode into a state that ALREADY has colliding IDs ('preset-kick', 'kit-default-4pc', etc.)
+    const mergeBase = loadState(createMemoryStorage());
+    const merged = importBackupJson(mergeBase, backupJson, 'merge', 30000);
+    expect(merged.importedPresetCount).toBe(5);
+    expect(merged.importedKitCount).toBe(2);
+    expect(merged.state.presets).toHaveLength(mergeBase.presets.length + 5);
+    expect(merged.state.kits).toHaveLength(mergeBase.kits.length + 2);
+
+    // Every preset ID and kit ID must be strictly unique
+    const allPresetIds = merged.state.presets.map((p) => p.id);
+    const allKitIds = merged.state.kits.map((k) => k.id);
+    expect(new Set(allPresetIds).size).toBe(allPresetIds.length);
+    expect(new Set(allKitIds).size).toBe(allKitIds.length);
+
+    // Merged kit's presetIds must point to the newly remapped preset IDs, NOT the original IDs!
+    const originalIdSet = new Set(mergeBase.presets.map((p) => p.id));
+    const mergedCustomKit = merged.state.kits[merged.state.kits.length - 1];
+    expect(mergedCustomKit.name).toBe('공연용 세트');
+    expect(mergedCustomKit.presetIds).toHaveLength(2);
+    for (const refId of mergedCustomKit.presetIds) {
+      expect(originalIdSet.has(refId)).toBe(false);
+    }
+    const resolvedNames = mergedCustomKit.presetIds.map(
+      (id) => merged.state.presets.find((p) => p.id === id)?.name,
+    );
+    expect(resolvedNames).toEqual(['킥', '커스텀 브라스 스네어']);
+  });
+
+  it('rejects malformed, non-object, or empty/corrupted backup JSON payloads with Korean errors', () => {
+    const base = loadState(createMemoryStorage());
+
+    expect(() => importBackupJson(base, '', 'merge')).toThrow();
+    expect(() => importBackupJson(base, '{broken-json', 'replace')).toThrow();
+    expect(() => importBackupJson(base, '[]', 'merge')).toThrow();
+    expect(() => importBackupJson(base, '"hello"', 'merge')).toThrow();
+    expect(() =>
+      importBackupJson(
+        base,
+        JSON.stringify({ format: 'unknown_format_v9', presets: [], kits: [] }),
+        'merge',
+      ),
+    ).toThrow();
+    expect(() =>
+      importBackupJson(
+        base,
+        JSON.stringify({
+          format: BACKUP_FORMAT,
+          version: 1,
+          presets: [{ id: 'bad', name: '', targetHz: 9999 }],
+          kits: [],
+        }),
+        'replace',
+      ),
+    ).toThrow();
   });
 });

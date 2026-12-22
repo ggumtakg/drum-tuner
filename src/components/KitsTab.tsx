@@ -1,19 +1,29 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import type { CalculatedKitDrum } from '../dsp/index.ts';
 import {
   MAX_NAME_LENGTH,
   type DrumKit,
   type DrumPreset,
 } from '../storage/tunerStore.ts';
+import { KitCalculatorPanel } from './KitCalculatorPanel.tsx';
 
 export interface KitsTabProps {
   kits: DrumKit[];
   presets: DrumPreset[];
   activeKitId: string | null;
   isKitMode: boolean;
+  lastMeasuredHz?: number | null;
+  simError?: string | null;
   onAddKit: (name: string, presetIds: string[]) => string | null;
   onUpdateKit: (id: string, name: string, presetIds: string[]) => string | null;
   onDeleteKit: (id: string) => void;
   onStartKitTuning: (kit: DrumKit) => void;
+  onPreviewCalculatedDrum: (drum: CalculatedKitDrum) => void;
+  onCreateCalculatedKit: (
+    kitName: string,
+    drums: readonly CalculatedKitDrum[],
+    startImmediately: boolean,
+  ) => string | null;
 }
 
 function formatPresetHz(hz: number): string {
@@ -25,25 +35,47 @@ export function KitsTab({
   presets,
   activeKitId,
   isKitMode,
+  lastMeasuredHz = null,
+  simError = null,
   onAddKit,
   onUpdateKit,
   onDeleteKit,
   onStartKitTuning,
+  onPreviewCalculatedDrum,
+  onCreateCalculatedKit,
 }: KitsTabProps) {
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [editingKitId, setEditingKitId] = useState<string | null>(null);
   const [kitName, setKitName] = useState('');
   const [selectedPresetIds, setSelectedPresetIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!savedNotice) {
+      return;
+    }
+    const timer = window.setTimeout(() => setSavedNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [savedNotice]);
 
   const presetMap = useMemo(
     () => new Map(presets.map((preset) => [preset.id, preset])),
     [presets],
   );
 
+  const openCalculator = () => {
+    setFormOpen(false);
+    setEditingKitId(null);
+    setConfirmDeleteId(null);
+    setCalculatorOpen((prev) => !prev);
+  };
+
   const openCreateForm = () => {
+    setCalculatorOpen(false);
     setEditingKitId(null);
     setKitName('');
     setSelectedPresetIds([]);
@@ -53,6 +85,7 @@ export function KitsTab({
   };
 
   const openEditForm = (kit: DrumKit) => {
+    setCalculatorOpen(false);
     setEditingKitId(kit.id);
     setKitName(kit.name);
     setSelectedPresetIds(kit.presetIds.filter((id) => presetMap.has(id)));
@@ -108,29 +141,78 @@ export function KitsTab({
     closeForm();
   };
 
+  const handleSaveCalculatedKit = (
+    calcKitName: string,
+    drums: readonly CalculatedKitDrum[],
+    startImmediately: boolean,
+  ): string | null => {
+    const err = onCreateCalculatedKit(calcKitName, drums, startImmediately);
+    if (err) {
+      return err;
+    }
+    setCalculatorOpen(false);
+    if (!startImmediately) {
+      setSavedNotice(
+        `"${calcKitName.trim()}" 드럼셋과 프리셋 ${drums.length}개가 함께 저장되었습니다.`,
+      );
+    }
+    return null;
+  };
+
   return (
     <div className="tab-stack">
-      <header className="page-header page-header-row">
+      <header className="page-header kits-page-header">
         <div>
           <h1>드럼셋</h1>
-          <p className="page-subtitle">여러 드럼을 묶어 순서대로 빠르게 조율하세요.</p>
+          <p className="page-subtitle">음정 간격 계산기로 세트를 자동 설계하거나 직접 묶어 조율하세요.</p>
         </div>
-        {!formOpen && (
+        <div className="kits-header-actions">
           <button
             type="button"
-            className="btn btn-primary btn-compact"
+            className={`btn btn-compact ${
+              calculatorOpen ? 'btn-accent-outline' : 'btn-primary'
+            }`}
+            aria-expanded={calculatorOpen}
+            onClick={openCalculator}
+          >
+            ⚡ 간격 계산기
+          </button>
+          <button
+            type="button"
+            className={`btn btn-compact ${
+              formOpen && !editingKitId ? 'btn-accent-outline' : 'btn-secondary'
+            }`}
             onClick={openCreateForm}
           >
-            + 새 드럼셋
+            + 직접 만들기
           </button>
-        )}
+        </div>
       </header>
 
+      {savedNotice && (
+        <p className="field-success" role="status">
+          {savedNotice}
+        </p>
+      )}
+
+      {calculatorOpen && (
+        <KitCalculatorPanel
+          lastMeasuredHz={lastMeasuredHz}
+          simError={simError}
+          onPreviewDrum={onPreviewCalculatedDrum}
+          onSaveCalculatedKit={handleSaveCalculatedKit}
+          onClose={() => setCalculatorOpen(false)}
+        />
+      )}
+
       {formOpen && (
-        <section className="card kit-editor" aria-label={editingKitId ? '드럼셋 수정' : '새 드럼셋 만들기'}>
+        <section
+          className="card kit-editor"
+          aria-label={editingKitId ? '드럼셋 수정' : '새 드럼셋 만들기'}
+        >
           <div className="kit-editor-header">
             <h2 className="section-title">
-              {editingKitId ? '드럼셋 수정' : '새 드럼셋 만들기'}
+              {editingKitId ? '드럼셋 수정' : '직접 드럼셋 만들기'}
             </h2>
             <button type="button" className="btn btn-ghost btn-compact" onClick={closeForm}>
               닫기
@@ -170,7 +252,11 @@ export function KitsTab({
                         <span className="selected-drum-order">{index + 1}</span>
                         <span className="selected-drum-label">
                           <strong>{preset.name}</strong>
-                          <span className="tabular">{formatPresetHz(preset.targetHz)} Hz</span>
+                          <span className="tabular">
+                            {preset.resoHz != null
+                              ? `상피 ${formatPresetHz(preset.targetHz)} / 하피 ${formatPresetHz(preset.resoHz)} Hz`
+                              : `${formatPresetHz(preset.targetHz)} Hz`}
+                          </span>
                         </span>
                         <div className="order-controls">
                           <button
@@ -211,7 +297,7 @@ export function KitsTab({
               <div className="setting-label">프리셋 추가</div>
               {presets.length === 0 ? (
                 <p className="kit-empty-selection">
-                  저장된 프리셋이 없습니다. 먼저 프리셋 탭에서 드럼을 등록해 주세요.
+                  저장된 프리셋이 없습니다. 먼저 간격 계산기 또는 프리셋 탭에서 드럼을 등록해 주세요.
                 </p>
               ) : (
                 <div className="preset-picker-grid">
@@ -253,7 +339,10 @@ export function KitsTab({
 
         {kits.length === 0 ? (
           <div className="card empty-state">
-            <p>저장된 드럼셋이 없습니다. "+ 새 드럼셋" 버튼으로 세트를 구성해 보세요.</p>
+            <p>
+              저장된 드럼셋이 없습니다. 상단 &quot;⚡ 간격 계산기&quot; 또는 &quot;+ 직접
+              만들기&quot;로 세트를 구성해 보세요.
+            </p>
           </div>
         ) : (
           <ul className="item-list">
@@ -286,7 +375,11 @@ export function KitsTab({
                       {resolvedPresets.map((preset, idx) => (
                         <span key={`${preset.id}-${idx}`} className="summary-chip">
                           {idx + 1}. {preset.name}{' '}
-                          <strong className="tabular">{formatPresetHz(preset.targetHz)}Hz</strong>
+                          <strong className="tabular">
+                            {preset.resoHz != null
+                              ? `${formatPresetHz(preset.targetHz)}/${formatPresetHz(preset.resoHz)}Hz`
+                              : `${formatPresetHz(preset.targetHz)}Hz`}
+                          </strong>
                         </span>
                       ))}
                     </div>
@@ -324,7 +417,8 @@ export function KitsTab({
                   {isConfirmingDelete && (
                     <div className="delete-confirm-box" role="alert">
                       <p>
-                        <strong>"{kit.name}"</strong> 드럼셋을 삭제할까요? (포함된 개별 프리셋은 유지됩니다.)
+                        <strong>&quot;{kit.name}&quot;</strong> 드럼셋을 삭제할까요? (포함된 개별
+                        프리셋은 유지됩니다.)
                       </p>
                       <div className="inline-actions">
                         <button

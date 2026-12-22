@@ -1,5 +1,6 @@
 export const STORAGE_KEY = 'drum_tuner_v1';
 export const STORAGE_VERSION = 1 as const;
+export const BACKUP_FORMAT = 'drum_tuner_backup_v1' as const;
 
 export const MIN_TARGET_HZ = 30;
 export const MAX_TARGET_HZ = 600;
@@ -102,6 +103,26 @@ export interface KitPatch {
   name?: string;
   presetIds?: string[];
   now?: number;
+}
+
+export type BackupImportMode = 'merge' | 'replace';
+
+export interface AddKitWithPresetsInput {
+  kitName: string;
+  drums: ReadonlyArray<Omit<PresetInput, 'id' | 'now'>>;
+  now?: number;
+}
+
+export interface AddKitWithPresetsResult {
+  state: PersistedState;
+  kit: DrumKit;
+  presets: DrumPreset[];
+}
+
+export interface ImportBackupResult {
+  state: PersistedState;
+  importedPresetCount: number;
+  importedKitCount: number;
 }
 
 function roundToOneDecimal(value: number): number {
@@ -768,4 +789,391 @@ export function saveState(state: PersistedState, storage?: StorageLike | null): 
   } catch {
     return false;
   }
+}
+
+function generateUniqueId(prefix: string, usedIds: Set<string>): string {
+  let candidate = generateId(prefix);
+  let attempt = 0;
+  while (usedIds.has(candidate)) {
+    attempt++;
+    candidate = `${generateId(prefix)}-${attempt}`;
+  }
+  usedIds.add(candidate);
+  return candidate;
+}
+
+/**
+ * Atomically validates and creates a batch of presets along with a new DrumKit referencing them.
+ * If any drum or kitName fails validation, throws immediately with zero partial state changes.
+ */
+export function addKitWithPresets(
+  state: PersistedState,
+  input: AddKitWithPresetsInput,
+): AddKitWithPresetsResult {
+  const kitName = validateName(input.kitName);
+  if (!Array.isArray(input.drums) || input.drums.length === 0) {
+    throw new RangeError('드럼셋에는 최소 1개 이상의 드럼이 포함되어야 합니다.');
+  }
+
+  const now = input.now ?? Date.now();
+
+  // Pre-validate every drum before generating IDs or constructing output state
+  const validatedDrums = input.drums.map((drum) => {
+    const name = validateName(drum.name);
+    const targetHz = validateTargetHz(drum.targetHz);
+    const resoHz = validateOptionalResoHz(drum.resoHz);
+    const drumType: DrumType =
+      drum.drumType !== undefined ? validateDrumType(drum.drumType) : 'generic';
+    const snareWires: boolean =
+      drum.snareWires !== undefined ? Boolean(drum.snareWires) : drumType === 'snare';
+
+    return {
+      name,
+      targetHz,
+      resoHz,
+      drumType,
+      snareWires,
+    };
+  });
+
+  const usedPresetIds = new Set(state.presets.map((p) => p.id));
+  const usedKitIds = new Set(state.kits.map((k) => k.id));
+
+  const createdPresets: DrumPreset[] = validatedDrums.map((drum) => ({
+    id: generateUniqueId('preset', usedPresetIds),
+    name: drum.name,
+    targetHz: drum.targetHz,
+    resoHz: drum.resoHz,
+    drumType: drum.drumType,
+    snareWires: drum.snareWires,
+    updatedAt: now,
+  }));
+
+  const createdKit: DrumKit = {
+    id: generateUniqueId('kit', usedKitIds),
+    name: kitName,
+    presetIds: createdPresets.map((p) => p.id),
+    updatedAt: now,
+  };
+
+  const nextPresets = [...state.presets, ...createdPresets];
+  const nextKits = [...state.kits, createdKit];
+  const nextSelection = sanitizeLastSelection(state.lastSelection, nextPresets, nextKits);
+
+  return {
+    state: {
+      ...state,
+      presets: nextPresets,
+      kits: nextKits,
+      lastSelection: nextSelection,
+    },
+    kit: createdKit,
+    presets: createdPresets,
+  };
+}
+
+/**
+ * Serializes the current persisted state into a versioned offline backup JSON string.
+ */
+export function exportBackupJson(
+  state: PersistedState,
+  exportedAt: number = Date.now(),
+): string {
+  const payload = {
+    format: BACKUP_FORMAT,
+    version: STORAGE_VERSION,
+    exportedAt: Number.isFinite(exportedAt) ? Math.floor(exportedAt) : Date.now(),
+    presets: state.presets,
+    kits: state.kits,
+    settings: state.settings,
+    lastSelection: state.lastSelection,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function parseValidatedBackupPayload(
+  raw: Record<string, unknown>,
+  fallbackTimestamp: number,
+): {
+  presets: DrumPreset[];
+  kits: DrumKit[];
+  settings: Partial<TunerSettings> | null;
+  lastSelection: Partial<LastSelection> | undefined;
+} {
+  if (raw.format !== undefined && raw.format !== BACKUP_FORMAT) {
+    throw new Error(`지원하지 않는 백업 파일 형식입니다: ${String(raw.format)}`);
+  }
+  if (raw.version !== undefined && raw.version !== STORAGE_VERSION) {
+    throw new Error(`지원하지 않는 백업 버전입니다: ${String(raw.version)}`);
+  }
+
+  const source =
+    raw.format === BACKUP_FORMAT && isRecord(raw.state) ? raw.state : raw;
+
+  if (source.version !== undefined && source.version !== STORAGE_VERSION) {
+    throw new Error(`지원하지 않는 백업 데이터 버전입니다: ${String(source.version)}`);
+  }
+
+  const hasPresetsArray = Array.isArray(source.presets);
+  const hasKitsArray = Array.isArray(source.kits);
+
+  if (
+    (!hasPresetsArray && !hasKitsArray) ||
+    (source.presets !== undefined && !hasPresetsArray) ||
+    (source.kits !== undefined && !hasKitsArray)
+  ) {
+    throw new Error('백업 파일에 유효한 프리셋 또는 드럼셋 배열이 포함되어 있지 않습니다.');
+  }
+
+  const rawPresets = hasPresetsArray ? (source.presets as unknown[]) : [];
+  const rawKits = hasKitsArray ? (source.kits as unknown[]) : [];
+
+  const presets: DrumPreset[] = [];
+  const seenPresetIds = new Set<string>();
+
+  for (const item of rawPresets) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!rawId || seenPresetIds.has(rawId)) {
+      continue;
+    }
+    try {
+      const name = validateName(item.name as string);
+      const targetHz = validateTargetHz(item.targetHz as number);
+      const resoHz =
+        item.resoHz === undefined || item.resoHz === null
+          ? null
+          : validateTargetHz(item.resoHz as number);
+      const drumType: DrumType =
+        item.drumType === undefined
+          ? 'generic'
+          : isValidDrumType(item.drumType)
+            ? item.drumType
+            : (() => {
+                throw new RangeError('Invalid drumType');
+              })();
+      const snareWires: boolean =
+        typeof item.snareWires === 'boolean' ? item.snareWires : drumType === 'snare';
+      const updatedAt =
+        typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt)
+          ? item.updatedAt
+          : fallbackTimestamp;
+
+      presets.push({
+        id: rawId,
+        name,
+        targetHz,
+        resoHz,
+        drumType,
+        snareWires,
+        updatedAt,
+      });
+      seenPresetIds.add(rawId);
+    } catch {
+      continue;
+    }
+  }
+
+  const kits: DrumKit[] = [];
+  const seenKitIds = new Set<string>();
+
+  for (const item of rawKits) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!rawId || seenKitIds.has(rawId) || !Array.isArray(item.presetIds)) {
+      continue;
+    }
+    try {
+      const name = validateName(item.name as string);
+      const presetIds = filterValidPresetIds(item.presetIds as string[], presets);
+      const updatedAt =
+        typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt)
+          ? item.updatedAt
+          : fallbackTimestamp;
+      kits.push({
+        id: rawId,
+        name,
+        presetIds,
+        updatedAt,
+      });
+      seenKitIds.add(rawId);
+    } catch {
+      continue;
+    }
+  }
+
+  if (presets.length === 0 && kits.length === 0) {
+    throw new Error('가져올 수 있는 유효한 프리셋이나 드럼셋이 없습니다.');
+  }
+
+  let parsedSettings: Partial<TunerSettings> | null = null;
+  if (isRecord(source.settings)) {
+    const candidate: Partial<TunerSettings> = {};
+    let hasAnyValidSetting = false;
+
+    if (source.settings.toleranceHz !== undefined) {
+      try {
+        candidate.toleranceHz = validateToleranceHz(source.settings.toleranceHz as number);
+        hasAnyValidSetting = true;
+      } catch {
+        // Ignore invalid field
+      }
+    }
+    if (source.settings.gateThresholdDb !== undefined) {
+      try {
+        candidate.gateThresholdDb = validateGateThresholdDb(
+          source.settings.gateThresholdDb as number,
+        );
+        hasAnyValidSetting = true;
+      } catch {
+        // Ignore invalid field
+      }
+    }
+    if (typeof source.settings.targetFilterEnabled === 'boolean') {
+      candidate.targetFilterEnabled = source.settings.targetFilterEnabled;
+      hasAnyValidSetting = true;
+    }
+    if (source.settings.targetFilterSpanPct !== undefined) {
+      try {
+        candidate.targetFilterSpanPct = validateTargetFilterSpanPct(
+          source.settings.targetFilterSpanPct as number,
+        );
+        hasAnyValidSetting = true;
+      } catch {
+        // Ignore invalid field
+      }
+    }
+
+    if (hasAnyValidSetting) {
+      parsedSettings = candidate;
+    }
+  }
+
+  const lastSelection = isRecord(source.lastSelection)
+    ? (source.lastSelection as Partial<LastSelection>)
+    : undefined;
+
+  return {
+    presets,
+    kits,
+    settings: parsedSettings,
+    lastSelection,
+  };
+}
+
+/**
+ * Validates and imports an offline JSON backup (`drum_tuner_backup_v1` or raw `drum_tuner_v1`)
+ * using either `'replace'` (full overwrite) or `'merge'` (collision-safe ID remapping).
+ */
+export function importBackupJson(
+  currentState: PersistedState,
+  rawJson: string,
+  mode: BackupImportMode,
+  now: number = Date.now(),
+): ImportBackupResult {
+  if (mode !== 'merge' && mode !== 'replace') {
+    throw new Error(`올바르지 않은 백업 가져오기 모드입니다: ${String(mode)}`);
+  }
+
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
+    throw new Error('백업 JSON 데이터가 비어 있습니다.');
+  }
+
+  let parsedUnknown: unknown;
+  try {
+    parsedUnknown = JSON.parse(rawJson);
+  } catch {
+    throw new Error('백업 파일이 올바른 JSON 형식이 아닙니다.');
+  }
+
+  if (!isRecord(parsedUnknown)) {
+    throw new Error('백업 데이터는 JSON 객체 형식이어야 합니다.');
+  }
+
+  const safeNow = Number.isFinite(now) ? now : Date.now();
+  const validated = parseValidatedBackupPayload(parsedUnknown, safeNow);
+
+  if (mode === 'replace') {
+    const nextSettings: TunerSettings = validated.settings
+      ? {
+          toleranceHz: validated.settings.toleranceHz ?? currentState.settings.toleranceHz,
+          gateThresholdDb:
+            validated.settings.gateThresholdDb ?? currentState.settings.gateThresholdDb,
+          targetFilterEnabled:
+            validated.settings.targetFilterEnabled ?? currentState.settings.targetFilterEnabled,
+          targetFilterSpanPct:
+            validated.settings.targetFilterSpanPct ?? currentState.settings.targetFilterSpanPct,
+        }
+      : { ...currentState.settings };
+
+    const nextSelection = sanitizeLastSelection(
+      validated.lastSelection ?? currentState.lastSelection,
+      validated.presets,
+      validated.kits,
+    );
+
+    return {
+      state: {
+        version: STORAGE_VERSION,
+        presets: validated.presets,
+        kits: validated.kits,
+        settings: nextSettings,
+        lastSelection: nextSelection,
+      },
+      importedPresetCount: validated.presets.length,
+      importedKitCount: validated.kits.length,
+    };
+  }
+
+  // mode === 'merge': preserve existing items, assign fresh unique IDs, and remap kit.presetIds
+  const usedPresetIds = new Set(currentState.presets.map((p) => p.id));
+  const usedKitIds = new Set(currentState.kits.map((k) => k.id));
+  const presetIdRemap = new Map<string, string>();
+
+  const mergedNewPresets: DrumPreset[] = validated.presets.map((preset) => {
+    const freshId = generateUniqueId('preset', usedPresetIds);
+    presetIdRemap.set(preset.id, freshId);
+    return {
+      ...preset,
+      id: freshId,
+      updatedAt: safeNow,
+    };
+  });
+
+  const mergedNewKits: DrumKit[] = validated.kits.map((kit) => {
+    const freshKitId = generateUniqueId('kit', usedKitIds);
+    const remappedPresetIds = kit.presetIds
+      .map((oldId) => presetIdRemap.get(oldId))
+      .filter((newId): newId is string => typeof newId === 'string');
+
+    return {
+      ...kit,
+      id: freshKitId,
+      presetIds: remappedPresetIds,
+      updatedAt: safeNow,
+    };
+  });
+
+  const nextPresets = [...currentState.presets, ...mergedNewPresets];
+  const nextKits = [...currentState.kits, ...mergedNewKits];
+  const nextSelection = sanitizeLastSelection(
+    currentState.lastSelection,
+    nextPresets,
+    nextKits,
+  );
+
+  return {
+    state: {
+      ...currentState,
+      presets: nextPresets,
+      kits: nextKits,
+      lastSelection: nextSelection,
+    },
+    importedPresetCount: mergedNewPresets.length,
+    importedKitCount: mergedNewKits.length,
+  };
 }

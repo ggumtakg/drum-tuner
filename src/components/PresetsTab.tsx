@@ -1,17 +1,21 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  DRUM_SIZE_RECOMMENDATIONS,
   NOTE_NAMES,
   frequencyToNote,
+  getRecommendationsByDrumType,
   getValidOctavesForNote,
   noteToFrequency,
   parseNoteInput,
   resolveNoteToTargetHz,
+  type DrumSizeRecommendation,
   type NoteName,
 } from '../dsp/index.ts';
 import {
   MAX_NAME_LENGTH,
   MAX_TARGET_HZ,
   MIN_TARGET_HZ,
+  type BackupImportMode,
   type DrumKit,
   type DrumPreset,
   type DrumType,
@@ -25,6 +29,12 @@ export interface PresetFormPayload {
   snareWires: boolean;
 }
 
+export interface BackupImportFeedback {
+  error: string | null;
+  importedPresetCount: number;
+  importedKitCount: number;
+}
+
 export interface PresetsTabProps {
   presets: DrumPreset[];
   kits: DrumKit[];
@@ -33,6 +43,8 @@ export interface PresetsTabProps {
   onUpdatePreset: (id: string, payload: PresetFormPayload) => string | null;
   onDeletePreset: (id: string) => void;
   onSelectPreset: (preset: DrumPreset) => void;
+  onExportBackupJson: () => string;
+  onImportBackupJson: (rawJson: string, mode: BackupImportMode) => BackupImportFeedback;
 }
 
 const EXPLICIT_OCTAVE_NOTE_RE = /^[a-gA-G][#♯b♭]?-?\d+$/;
@@ -87,6 +99,13 @@ function getNoteErrorMessage(raw: string): string {
     return `해당 옥타브는 ${MIN_TARGET_HZ}~${MAX_TARGET_HZ} Hz 범위를 벗어납니다.`;
   }
   return '인식할 수 없는 음이름입니다. 예: C#3, A2, Bb2';
+}
+
+function buildBackupFilename(now: Date = new Date()): string {
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `drum-tuner-backup-${yyyy}-${mm}-${dd}.json`;
 }
 
 interface PresetNoteHelperProps {
@@ -235,6 +254,7 @@ interface PresetFormFieldsProps {
   onChangeResoHzText: (value: string) => void;
   onSelectDrumType: (type: DrumType) => void;
   onChangeSnareWires: (enabled: boolean) => void;
+  onApplyRecommendation: (rec: DrumSizeRecommendation) => void;
 }
 
 function PresetFormFields({
@@ -252,9 +272,19 @@ function PresetFormFields({
   onChangeResoHzText,
   onSelectDrumType,
   onChangeSnareWires,
+  onApplyRecommendation,
 }: PresetFormFieldsProps) {
+  const [showAllRecs, setShowAllRecs] = useState(false);
+
   const batterNotePreview = getPreviewNote(hzText)?.label ?? null;
   const resoNotePreview = getPreviewNote(resoHzText)?.label ?? null;
+
+  const visibleRecommendations: readonly DrumSizeRecommendation[] =
+    drumType === 'generic' || showAllRecs
+      ? DRUM_SIZE_RECOMMENDATIONS
+      : getRecommendationsByDrumType(drumType);
+
+  const parsedBatterHz = Number(hzText);
 
   return (
     <>
@@ -274,6 +304,46 @@ function PresetFormFields({
               {option.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Size-based Recommended Frequency Chips */}
+      <div className="size-rec-block" aria-label="크기별 권장 주파수 빠른 선택">
+        <div className="size-rec-header">
+          <span className="size-rec-title">📏 크기별 권장 주파수 빠른 선택</span>
+          {drumType !== 'generic' && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-compact size-rec-filter-btn"
+              onClick={() => setShowAllRecs((prev) => !prev)}
+            >
+              {showAllRecs ? `${DRUM_TYPE_BADGE_LABELS[drumType]}만 보기` : '전체 크기'}
+            </button>
+          )}
+        </div>
+
+        <div className="size-rec-chips" role="group" aria-label="크기별 권장 음역 칩">
+          {visibleRecommendations.map((rec) => {
+            const isSelected =
+              Number.isFinite(parsedBatterHz) && Math.abs(parsedBatterHz - rec.batterHz) < 0.2;
+            return (
+              <button
+                key={rec.id}
+                type="button"
+                className={`btn btn-chip btn-compact size-rec-chip ${
+                  isSelected ? 'is-selected' : ''
+                }`}
+                onClick={() => onApplyRecommendation(rec)}
+              >
+                <span>{rec.label}</span>
+                <strong className="tabular">
+                  {isDualHead || rec.drumType === 'snare'
+                    ? `${rec.batterHz}/${rec.resoHz}Hz`
+                    : `${rec.batterHz}Hz`}
+                </strong>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -381,6 +451,8 @@ export function PresetsTab({
   onUpdatePreset,
   onDeletePreset,
   onSelectPreset,
+  onExportBackupJson,
+  onImportBackupJson,
 }: PresetsTabProps) {
   const [newName, setNewName] = useState('');
   const [newHzText, setNewHzText] = useState('120');
@@ -400,6 +472,21 @@ export function PresetsTab({
   const [editError, setEditError] = useState<string | null>(null);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Offline JSON Backup & Restore state
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const exportFallbackRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [importMode, setImportMode] = useState<BackupImportMode>('merge');
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteJsonText, setPasteJsonText] = useState('');
+  const [exportFallbackJson, setExportFallbackJson] = useState<string | null>(null);
+  const [pendingReplacePayload, setPendingReplacePayload] = useState<{
+    rawJson: string;
+    sourceLabel: string;
+  } | null>(null);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
 
   const handleSelectNewDrumType = (nextType: DrumType) => {
     setNewDrumType(nextType);
@@ -425,6 +512,25 @@ export function PresetsTab({
     }
   };
 
+  const handleApplyNewRecommendation = (rec: DrumSizeRecommendation) => {
+    setNewHzText(String(rec.batterHz));
+    setNewResoHzText(String(rec.resoHz));
+    if (newDrumType === 'generic') {
+      setNewDrumType(rec.drumType);
+    }
+    if (rec.drumType === 'snare') {
+      setNewDrumType('snare');
+      setNewDualHead(true);
+      setNewSnareWires(true);
+    }
+    if (newName.trim() === '') {
+      setNewName(rec.label);
+    }
+    if (createError) {
+      setCreateError(null);
+    }
+  };
+
   const handleSelectEditDrumType = (nextType: DrumType) => {
     setEditDrumType(nextType);
     if (nextType === 'snare') {
@@ -443,6 +549,25 @@ export function PresetsTab({
     setEditDualHead(dual);
     if (dual && getPreviewNote(editResoHzText) === null) {
       setEditResoHzText(suggestResoHzText(editHzText, editDrumType));
+    }
+    if (editError) {
+      setEditError(null);
+    }
+  };
+
+  const handleApplyEditRecommendation = (rec: DrumSizeRecommendation) => {
+    setEditHzText(String(rec.batterHz));
+    setEditResoHzText(String(rec.resoHz));
+    if (editDrumType === 'generic') {
+      setEditDrumType(rec.drumType);
+    }
+    if (rec.drumType === 'snare') {
+      setEditDrumType('snare');
+      setEditDualHead(true);
+      setEditSnareWires(true);
+    }
+    if (editName.trim() === '') {
+      setEditName(rec.label);
     }
     if (editError) {
       setEditError(null);
@@ -543,6 +668,112 @@ export function PresetsTab({
     setEditingId(null);
   };
 
+  const handleDownloadBackupFile = () => {
+    setBackupError(null);
+    try {
+      const json = onExportBackupJson();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = buildBackupFilename();
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 1500);
+      setBackupNotice(
+        'JSON 백업 파일 저장을 실행했습니다. 앱 환경에서 다운로드가 제한될 경우 옆의 "백업 JSON 복사"를 이용해 주세요.',
+      );
+    } catch {
+      const json = onExportBackupJson();
+      setExportFallbackJson(json);
+      setBackupError(
+        '파일 다운로드가 제한된 환경입니다. 아래 표시된 백업 JSON 텍스트를 복사해 보관해 주세요.',
+      );
+    }
+  };
+
+  const handleCopyBackupJson = async () => {
+    setBackupError(null);
+    const json = onExportBackupJson();
+
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(json);
+        setExportFallbackJson(null);
+        setBackupNotice(
+          '백업 JSON이 클립보드에 복사되었습니다. 메모장이나 메신저에 붙여넣어 안전하게 보관하세요.',
+        );
+        return;
+      } catch {
+        // Fall through to selectable textarea fallback
+      }
+    }
+
+    setExportFallbackJson(json);
+    setBackupNotice(
+      '자동 클립보드 접근이 제한되어 아래 백업 텍스트를 준비했습니다. 전체 선택 후 복사해 주세요.',
+    );
+    window.setTimeout(() => {
+      exportFallbackRef.current?.focus();
+      exportFallbackRef.current?.select();
+    }, 30);
+  };
+
+  const applyBackupImportNow = (rawJson: string, mode: BackupImportMode) => {
+    setBackupError(null);
+    setBackupNotice(null);
+    const result = onImportBackupJson(rawJson, mode);
+    setPendingReplacePayload(null);
+    if (result.error) {
+      setBackupError(result.error);
+      return;
+    }
+    setPasteJsonText('');
+    setPasteOpen(false);
+    setBackupNotice(
+      mode === 'merge'
+        ? `백업 병합 완료: 프리셋 ${result.importedPresetCount}개, 드럼셋 ${result.importedKitCount}개를 기존 목록에 추가했습니다.`
+        : `전체 덮어쓰기 완료: 프리셋 ${result.importedPresetCount}개, 드럼셋 ${result.importedKitCount}개로 복원했습니다.`,
+    );
+  };
+
+  const stageOrRunImport = (rawJson: string, sourceLabel: string) => {
+    if (rawJson.trim().length === 0) {
+      setBackupError('가져올 백업 JSON 데이터가 비어 있습니다.');
+      return;
+    }
+    if (importMode === 'replace' && (presets.length > 0 || kits.length > 0)) {
+      setBackupError(null);
+      setBackupNotice(null);
+      setPendingReplacePayload({ rawJson, sourceLabel });
+      return;
+    }
+    applyBackupImportNow(rawJson, importMode);
+  };
+
+  const handleBackupFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) {
+      return;
+    }
+    try {
+      const text = await file.text();
+      stageOrRunImport(text, file.name);
+    } catch {
+      setBackupError('선택한 백업 파일을 읽을 수 없습니다. 다시 시도해 주세요.');
+    }
+  };
+
+  const handlePasteImportSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    stageOrRunImport(pasteJsonText, '붙여넣은 JSON');
+  };
+
   const getReferencingKitNames = (presetId: string): string[] =>
     kits.filter((kit) => kit.presetIds.includes(presetId)).map((kit) => kit.name);
 
@@ -550,7 +781,9 @@ export function PresetsTab({
     <div className="tab-stack">
       <header className="page-header">
         <h1>프리셋</h1>
-        <p className="page-subtitle">드럼별 단일·양면 목표 주파수를 저장하고 탭 한 번으로 불러오세요.</p>
+        <p className="page-subtitle">
+          드럼별 단일·양면 목표 주파수를 저장하고 오프라인으로 백업·복원하세요.
+        </p>
       </header>
 
       <section className="card" aria-label="새 프리셋 추가">
@@ -579,6 +812,7 @@ export function PresetsTab({
             }}
             onSelectDrumType={handleSelectNewDrumType}
             onChangeSnareWires={setNewSnareWires}
+            onApplyRecommendation={handleApplyNewRecommendation}
           />
           {createError && (
             <p className="field-error" role="alert">
@@ -648,6 +882,7 @@ export function PresetsTab({
                         }}
                         onSelectDrumType={handleSelectEditDrumType}
                         onChangeSnareWires={setEditSnareWires}
+                        onApplyRecommendation={handleApplyEditRecommendation}
                       />
                       {editError && (
                         <p className="field-error" role="alert">
@@ -733,7 +968,7 @@ export function PresetsTab({
                       {isConfirmingDelete && (
                         <div className="delete-confirm-box" role="alert">
                           <p>
-                            <strong>"{preset.name}"</strong> 프리셋을 삭제할까요?
+                            <strong>&quot;{preset.name}&quot;</strong> 프리셋을 삭제할까요?
                           </p>
                           {referencingKits.length > 0 && (
                             <p className="delete-ref-warning">
@@ -769,6 +1004,197 @@ export function PresetsTab({
               );
             })}
           </ul>
+        )}
+      </section>
+
+      {/* Offline JSON Backup & Restore Card */}
+      <section className="card backup-card" aria-label="데이터 백업 및 복원">
+        <div className="backup-card-header">
+          <h2 className="section-title">데이터 백업 · 복원 (오프라인 JSON)</h2>
+          <p className="setting-help">
+            계정 연결 없이 프리셋({presets.length}개)과 드럼셋({kits.length}개)을 JSON 파일이나
+            텍스트로 안전하게 보관하고 복원할 수 있습니다.
+          </p>
+        </div>
+
+        <div className="backup-block">
+          <span className="setting-sub-label">백업 내보내기</span>
+          <div className="backup-export-grid">
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              onClick={handleDownloadBackupFile}
+            >
+              ⬇ JSON 파일 저장
+            </button>
+            <button
+              type="button"
+              className="btn btn-accent-outline btn-compact"
+              onClick={() => {
+                void handleCopyBackupJson();
+              }}
+            >
+              📋 백업 JSON 복사
+            </button>
+          </div>
+
+          {exportFallbackJson !== null && (
+            <div className="backup-fallback-box">
+              <div className="setting-row-between">
+                <span className="setting-sub-label">백업 JSON 텍스트 (길게 눌러 전체 복사)</span>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-compact"
+                  onClick={() => setExportFallbackJson(null)}
+                >
+                  닫기
+                </button>
+              </div>
+              <textarea
+                ref={exportFallbackRef}
+                readOnly
+                rows={4}
+                className="backup-textarea"
+                value={exportFallbackJson}
+                aria-label="내보낸 백업 JSON 텍스트"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            </div>
+          )}
+        </div>
+
+        <div className="backup-block">
+          <span className="setting-sub-label">백업 가져오기 (복원)</span>
+          <div
+            className="backup-mode-grid"
+            role="radiogroup"
+            aria-label="백업 가져오기 방식 선택"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={importMode === 'merge'}
+              className={`btn btn-chip btn-compact ${
+                importMode === 'merge' ? 'is-selected' : ''
+              }`}
+              onClick={() => {
+                setImportMode('merge');
+                setPendingReplacePayload(null);
+              }}
+            >
+              기존 목록에 병합(추천)
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={importMode === 'replace'}
+              className={`btn btn-chip btn-compact ${
+                importMode === 'replace' ? 'is-selected' : ''
+              }`}
+              onClick={() => {
+                setImportMode('replace');
+                setPendingReplacePayload(null);
+              }}
+            >
+              전체 덮어쓰기
+            </button>
+          </div>
+
+          {importMode === 'replace' && (
+            <p className="backup-replace-warning" role="status">
+              ⚠ 전체 덮어쓰기 선택 시 현재 저장된 프리셋과 드럼셋이 백업 내용으로 완전히 교체됩니다.
+            </p>
+          )}
+
+          <input
+            ref={backupFileInputRef}
+            type="file"
+            accept=".json,application/json,text/plain"
+            className="sr-only"
+            onChange={(e) => {
+              void handleBackupFileSelected(e);
+            }}
+          />
+
+          <div className="backup-import-grid">
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              onClick={() => backupFileInputRef.current?.click()}
+            >
+              📂 .json 파일 불러오기
+            </button>
+            <button
+              type="button"
+              className={`btn btn-compact ${
+                pasteOpen ? 'btn-accent-outline' : 'btn-ghost'
+              }`}
+              aria-expanded={pasteOpen}
+              onClick={() => setPasteOpen((prev) => !prev)}
+            >
+              {pasteOpen ? '텍스트 입력 접기 ▲' : 'JSON 텍스트 붙여넣기 ▼'}
+            </button>
+          </div>
+
+          {pasteOpen && (
+            <form className="backup-paste-form" onSubmit={handlePasteImportSubmit}>
+              <textarea
+                rows={4}
+                className="backup-textarea"
+                placeholder='{"format":"drum_tuner_backup_v1", ...} 백업 JSON을 여기에 붙여넣으세요'
+                value={pasteJsonText}
+                onChange={(e) => {
+                  setPasteJsonText(e.target.value);
+                  if (backupError) {
+                    setBackupError(null);
+                  }
+                }}
+                aria-label="가져올 백업 JSON 텍스트 입력"
+              />
+              <button type="submit" className="btn btn-primary btn-compact">
+                {importMode === 'merge' ? '병합하여 가져오기' : '전체 덮어쓰기로 가져오기'}
+              </button>
+            </form>
+          )}
+
+          {pendingReplacePayload && (
+            <div className="delete-confirm-box" role="alert">
+              <p>
+                <strong>&quot;{pendingReplacePayload.sourceLabel}&quot;</strong> 데이터로 현재 모든
+                프리셋({presets.length}개)과 드럼셋({kits.length}개)을 덮어쓸까요?
+              </p>
+              <div className="inline-actions">
+                <button
+                  type="button"
+                  className="btn btn-danger btn-compact"
+                  onClick={() =>
+                    applyBackupImportNow(pendingReplacePayload.rawJson, 'replace')
+                  }
+                >
+                  덮어쓰기 확인
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-compact"
+                  onClick={() => setPendingReplacePayload(null)}
+                >
+                  취소
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {backupNotice && (
+          <p className="field-success" role="status">
+            {backupNotice}
+          </p>
+        )}
+
+        {backupError && (
+          <p className="field-error" role="alert">
+            {backupError}
+          </p>
         )}
       </section>
     </div>

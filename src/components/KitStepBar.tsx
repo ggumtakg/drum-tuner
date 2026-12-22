@@ -36,54 +36,61 @@ export function KitStepBar({
             {activeIndex + 1}/{total} · 완료 {tunedCount}/{total}
           </span>
         </div>
-        <button type="button" className="btn btn-ghost btn-compact" onClick={onExitKitMode}>
+        <button
+          type="button"
+          className="btn btn-ghost btn-compact kit-exit-btn"
+          onClick={onExitKitMode}
+        >
           단일 모드
         </button>
       </div>
 
-      <div className="kit-chips" role="tablist" aria-label="드럼셋 구성 드럼">
-        {kitPresets.map((preset, index) => {
-          const isActive = index === activeIndex;
-          const isTuned = tunedPresetIds.has(`${kit.id}:${index}:${preset.id}`);
-          return (
-            <button
-              key={`${preset.id}-${index}`}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              className={`kit-chip ${isActive ? 'is-active' : ''} ${isTuned ? 'is-tuned' : ''}`}
-              onClick={() => onSelectIndex(index)}
-            >
-              <span className="kit-chip-index">
-                {isTuned ? '✓' : index + 1}
-              </span>
-              <span className="kit-chip-name">{preset.name}</span>
-              <span className="kit-chip-hz">
-                {preset.resoHz != null
-                  ? `${preset.targetHz.toFixed(preset.targetHz % 1 === 0 ? 0 : 1)}/${preset.resoHz.toFixed(preset.resoHz % 1 === 0 ? 0 : 1)}Hz`
-                  : `${preset.targetHz.toFixed(preset.targetHz % 1 === 0 ? 0 : 1)}Hz`}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      <div className="kit-step-nav">
+      <div className="kit-step-carousel">
         <button
           type="button"
-          className="btn btn-secondary"
+          className="btn btn-secondary kit-carousel-arrow"
+          aria-label="이전 드럼"
           disabled={!canPrev}
           onClick={() => onSelectIndex(activeIndex - 1)}
         >
-          ← 이전 드럼
+          ‹
         </button>
+
+        <div className="kit-chips" role="tablist" aria-label="드럼셋 구성 드럼">
+          {kitPresets.map((preset, index) => {
+            const isActive = index === activeIndex;
+            const isTuned = tunedPresetIds.has(`${kit.id}:${index}:${preset.id}`);
+            return (
+              <button
+                key={`${preset.id}-${index}`}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`kit-chip ${isActive ? 'is-active' : ''} ${isTuned ? 'is-tuned' : ''}`}
+                onClick={() => onSelectIndex(index)}
+              >
+                <span className="kit-chip-index">
+                  {isTuned ? '✓' : index + 1}
+                </span>
+                <span className="kit-chip-name">{preset.name}</span>
+                <span className="kit-chip-hz">
+                  {preset.resoHz != null
+                    ? `${preset.targetHz.toFixed(preset.targetHz % 1 === 0 ? 0 : 1)}/${preset.resoHz.toFixed(preset.resoHz % 1 === 0 ? 0 : 1)}Hz`
+                    : `${preset.targetHz.toFixed(preset.targetHz % 1 === 0 ? 0 : 1)}Hz`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         <button
           type="button"
-          className="btn btn-secondary"
+          className="btn btn-secondary kit-carousel-arrow"
+          aria-label="다음 드럼"
           disabled={!canNext}
           onClick={() => onSelectIndex(activeIndex + 1)}
         >
-          다음 드럼 →
+          ›
         </button>
       </div>
     </section>

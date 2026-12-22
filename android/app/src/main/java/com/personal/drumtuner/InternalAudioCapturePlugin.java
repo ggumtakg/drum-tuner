@@ -8,6 +8,8 @@ import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.util.Base64;
+import android.view.Window;
+import android.view.WindowManager;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
@@ -201,6 +203,42 @@ public class InternalAudioCapturePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception ex) {
                 call.reject("내부 오디오 캡처 종료 중 오류가 발생했습니다: " + ex.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setKeepScreenOn(PluginCall call) {
+        final boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        final Activity activity = getActivity();
+        if (activity == null) {
+            JSObject ret = new JSObject();
+            ret.put("enabled", false);
+            call.resolve(ret);
+            return;
+        }
+
+        activity.runOnUiThread(() -> {
+            try {
+                Window window = activity.getWindow();
+                if (window == null) {
+                    JSObject ret = new JSObject();
+                    ret.put("enabled", false);
+                    call.resolve(ret);
+                    return;
+                }
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+                JSObject ret = new JSObject();
+                ret.put("enabled", enabled);
+                call.resolve(ret);
+            } catch (Exception ex) {
+                JSObject ret = new JSObject();
+                ret.put("enabled", false);
+                call.resolve(ret);
             }
         });
     }

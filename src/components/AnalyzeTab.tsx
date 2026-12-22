@@ -21,6 +21,7 @@ export interface AnalyzeTabProps {
   onPreviewCandidate: (candidate: DetectedDrumCandidate) => void;
   onApplyCandidateToTuner: (candidate: DetectedDrumCandidate) => void;
   onSaveCandidatePreset: (candidate: DetectedDrumCandidate) => string | null;
+  onCaptureStateChange?: (capturing: boolean) => void;
   simError?: string | null;
 }
 
@@ -95,6 +96,7 @@ export function AnalyzeTab({
   onPreviewCandidate,
   onApplyCandidateToTuner,
   onSaveCandidatePreset,
+  onCaptureStateChange,
   simError = null,
 }: AnalyzeTabProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -163,15 +165,20 @@ export function AnalyzeTab({
   }, [isAndroidApp]);
 
   useEffect(() => {
+    onCaptureStateChange?.(isCapturing);
+  }, [isCapturing, onCaptureStateChange]);
+
+  useEffect(() => {
     return () => {
       clearPollTimer();
       analysisSeqRef.current++;
+      onCaptureStateChange?.(false);
       if (isCapturingRef.current) {
         isCapturingRef.current = false;
         void stopInternalCapture().catch(() => undefined);
       }
     };
-  }, []);
+  }, [onCaptureStateChange]);
 
   const finishCaptureAndAnalyze = async (autoStopped: boolean) => {
     if (isStoppingRef.current) {

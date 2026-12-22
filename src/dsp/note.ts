@@ -39,6 +39,11 @@ export interface TuningEvaluation {
   targetNote: NoteInfo;
 }
 
+export interface ChromaticTuningEvaluation extends TuningEvaluation {
+  nearestTargetHz: number;
+  cents: number;
+}
+
 const A4_HZ = 440;
 const A4_MIDI = 69;
 const DEFAULT_MIN_HZ = 30;
@@ -287,5 +292,31 @@ export function evaluateTuning(
     normalizedOffset: normalizedOffset === 0 ? 0 : normalizedOffset,
     measuredNote: frequencyToNote(measuredHz),
     targetNote: frequencyToNote(targetHz),
+  };
+}
+
+/**
+ * Evaluates a measured frequency in free/chromatic mode against its nearest
+ * 12-tone equal-tempered note without requiring an explicit target frequency.
+ */
+export function evaluateChromaticTuning(
+  measuredHz: number,
+  toleranceHz: number = 1.0,
+): ChromaticTuningEvaluation {
+  if (!Number.isFinite(measuredHz) || measuredHz <= 0) {
+    throw new RangeError(`measuredHz must be positive, received: ${measuredHz}`);
+  }
+  if (!Number.isFinite(toleranceHz) || toleranceHz < 0) {
+    throw new RangeError(`toleranceHz must be non-negative, received: ${toleranceHz}`);
+  }
+
+  const nearestNote = frequencyToNote(measuredHz);
+  const nearestTargetHz = noteToFrequency(nearestNote.name, nearestNote.octave);
+  const evaluation = evaluateTuning(measuredHz, nearestTargetHz, toleranceHz);
+
+  return {
+    ...evaluation,
+    nearestTargetHz,
+    cents: evaluation.measuredNote.cents,
   };
 }

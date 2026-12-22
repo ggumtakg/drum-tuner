@@ -268,6 +268,7 @@ export class MicEngine {
         gateThresholdDb: this.config.gateThresholdDb,
         targetFilterEnabled: this.config.targetFilterEnabled,
         targetFilterSpanPct: this.config.targetFilterSpanPct,
+        customBand: this.config.customBand,
       });
 
       const sourceNode = ctx.createMediaStreamSource(stream);

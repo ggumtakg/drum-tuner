@@ -35,11 +35,16 @@ export interface StopInternalCaptureResult {
   truncated: boolean;
 }
 
+export interface KeepScreenOnResult {
+  enabled: boolean;
+}
+
 interface InternalAudioCaptureNativePlugin {
   isSupported(): Promise<InternalCaptureSupportResult>;
   getStatus(): Promise<InternalCaptureStatus>;
   startCapture(): Promise<StartInternalCaptureResult>;
   stopCapture(): Promise<StopInternalCaptureResult>;
+  setKeepScreenOn(options: { enabled: boolean }): Promise<KeepScreenOnResult>;
 }
 
 const InternalAudioCapture = registerPlugin<InternalAudioCaptureNativePlugin>(
@@ -337,4 +342,16 @@ export async function stopInternalCapture(): Promise<StopInternalCaptureResult> 
     throw new Error('내부 오디오 캡처는 Android 앱에서만 지원됩니다.');
   }
   return InternalAudioCapture.stopCapture();
+}
+
+export async function setNativeKeepScreenOn(enabled: boolean): Promise<boolean> {
+  if (!isAndroidNativeApp()) {
+    return false;
+  }
+  try {
+    const result = await InternalAudioCapture.setKeepScreenOn({ enabled: Boolean(enabled) });
+    return Boolean(result?.enabled);
+  } catch {
+    return false;
+  }
 }

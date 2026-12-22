@@ -7,6 +7,7 @@ export interface InputMeterProps {
   noiseFloorDb: number;
   gateThresholdDb: number;
   isCalibrating: boolean;
+  isWakeLockActive?: boolean;
   onToggleMic: () => void;
   onRetryMic: () => void;
 }
@@ -29,6 +30,7 @@ export function InputMeter({
   noiseFloorDb,
   gateThresholdDb,
   isCalibrating,
+  isWakeLockActive = false,
   onToggleMic,
   onRetryMic,
 }: InputMeterProps) {
@@ -41,55 +43,70 @@ export function InputMeter({
 
   return (
     <section className="card input-meter-card" aria-label="마이크 입력 및 제어">
-      <div className="meter-meta-row">
-        <div className="meter-meta-item">
-          <span className={`live-dot ${isRunning ? 'is-live' : ''}`} />
-          <span>입력 레벨</span>
-          <strong className="tabular">
-            {isRunning ? `${Math.round(levelDb)} dB` : '-- dB'}
-          </strong>
+      <div className="input-meter-dock">
+        <div className="input-meter-telemetry">
+          <div className="meter-meta-row tabular">
+            <div className="meter-meta-item">
+              <span className={`live-dot ${isRunning ? 'is-live' : ''}`} aria-hidden="true" />
+              <span>입력</span>
+              <strong>{isRunning ? `${Math.round(levelDb)}dB` : '--dB'}</strong>
+            </div>
+            <div className="meter-meta-item meter-meta-gate">
+              <span>게이트</span>
+              <strong>{gateThresholdDb}dB</strong>
+            </div>
+            {isWakeLockActive ? (
+              <span
+                className="badge badge-wakelock"
+                role="status"
+                title="측정 중 화면 자동 꺼짐 방지 활성"
+              >
+                <span className="wakelock-dot" aria-hidden="true" />
+                화면유지
+              </span>
+            ) : (
+              <div className="meter-meta-item">
+                <span>소음</span>
+                <strong>{isRunning ? `${Math.round(noiseFloorDb)}dB` : '--dB'}</strong>
+              </div>
+            )}
+          </div>
+
+          <div
+            className="meter-bar-track"
+            role="meter"
+            aria-label="실시간 마이크 입력 레벨"
+            aria-valuemin={METER_MIN_DB}
+            aria-valuemax={METER_MAX_DB}
+            aria-valuenow={isRunning ? Math.round(levelDb) : METER_MIN_DB}
+          >
+            <div
+              className={`meter-bar-fill ${isAboveGate ? 'is-hot' : ''} ${
+                isCalibrating ? 'is-calibrating' : ''
+              }`}
+              style={{ width: `${levelPct}%` }}
+            />
+            <div
+              className="meter-gate-marker"
+              style={{ left: `${gatePct}%` }}
+              title={`노이즈 게이트 ${gateThresholdDb} dB`}
+            />
+          </div>
         </div>
-        <div className="meter-meta-item">
-          <span>주변 소음</span>
-          <strong className="tabular">
-            {isRunning ? `${Math.round(noiseFloorDb)} dB` : '-- dB'}
-          </strong>
-        </div>
-      </div>
 
-      <div
-        className="meter-bar-track"
-        role="meter"
-        aria-label="실시간 마이크 입력 레벨"
-        aria-valuemin={METER_MIN_DB}
-        aria-valuemax={METER_MAX_DB}
-        aria-valuenow={isRunning ? Math.round(levelDb) : METER_MIN_DB}
-      >
-        <div
-          className={`meter-bar-fill ${isAboveGate ? 'is-hot' : ''} ${isCalibrating ? 'is-calibrating' : ''}`}
-          style={{ width: `${levelPct}%` }}
-        />
-        <div
-          className="meter-gate-marker"
-          style={{ left: `${gatePct}%` }}
-          title={`노이즈 게이트 ${gateThresholdDb} dB`}
-        />
+        <button
+          type="button"
+          className={`btn btn-mic ${isRunning ? 'btn-mic-stop' : 'btn-mic-start'}`}
+          onClick={onToggleMic}
+          disabled={isStarting}
+        >
+          {isStarting
+            ? '마이크 연결 중...'
+            : isRunning
+              ? '⏸ 일시정지'
+              : '🎙 마이크 시작'}
+        </button>
       </div>
-
-      <div className="meter-scale-row">
-        <span>-72 dB</span>
-        <span className="meter-gate-label">게이트 임계치 {gateThresholdDb} dB</span>
-        <span>0 dB</span>
-      </div>
-
-      <button
-        type="button"
-        className={`btn btn-mic ${isRunning ? 'btn-mic-stop' : 'btn-mic-start'}`}
-        onClick={onToggleMic}
-        disabled={isStarting}
-      >
-        {isStarting ? '마이크 연결 중...' : isRunning ? '일시정지' : '마이크 시작'}
-      </button>
 
       {micError && (
         <div className="mic-error-box" role="alert">

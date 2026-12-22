@@ -1,5 +1,16 @@
-import { CascadedBandpassFilter, computeBandpassRange } from './biquad.ts';
-import { detectDrumPitch } from './pitch.ts';
+import {
+  CascadedBandpassFilter,
+  computeBandpassRange,
+  type BandpassRange,
+} from './biquad.ts';
+import {
+  detectDrumPitch,
+  extractSpectralPeaks,
+  type SpectralPeak,
+  type SpectralPeakOptions,
+} from './pitch.ts';
+
+export { extractSpectralPeaks, type SpectralPeak, type SpectralPeakOptions };
 
 export interface DrumHitAnalyzerConfig {
   sampleRate: number;
@@ -7,6 +18,7 @@ export interface DrumHitAnalyzerConfig {
   gateThresholdDb: number;
   targetFilterEnabled: boolean;
   targetFilterSpanPct: number;
+  customBand?: BandpassRange | null;
 }
 
 export type DrumHitAnalyzerUpdate = Partial<Omit<DrumHitAnalyzerConfig, 'sampleRate'>>;
@@ -20,6 +32,7 @@ export interface DrumHitResult {
   rmsDb: number;
   peak: number;
   timestamp: number;
+  overtonePeaks?: SpectralPeak[];
 }
 
 export interface CalibrationResult {
@@ -100,6 +113,7 @@ export class DrumHitAnalyzer {
   private gateThresholdDb: number;
   private targetFilterEnabled: boolean;
   private targetFilterSpanPct: number;
+  private customBand: BandpassRange | null;
 
   private readonly bandpassFilter: CascadedBandpassFilter;
   private readonly analysisWindowSamples: number;
@@ -113,6 +127,7 @@ export class DrumHitAnalyzer {
   private settleRemaining = 0;
   private cooldownRemaining = 0;
   private readonly captureBuffer: Float32Array;
+  private readonly rawCaptureBuffer: Float32Array;
   private captureIndex = 0;
   private hitPeakRaw = 0;
   private captureClippedSamples = 0;
@@ -149,12 +164,9 @@ export class DrumHitAnalyzer {
     this.targetFilterSpanPct = Number.isFinite(config.targetFilterSpanPct)
       ? clamp(config.targetFilterSpanPct, 15, 80)
       : DEFAULT_TARGET_FILTER_SPAN_PCT;
+    this.customBand = this.sanitizeCustomBand(config.customBand);
 
-    const band = computeBandpassRange({
-      targetHz: this.targetHz,
-      targetFilterEnabled: this.targetFilterEnabled,
-      targetFilterSpanPct: this.targetFilterSpanPct,
-    });
+    const band = this.resolveActiveBand();
     this.bandpassFilter = new CascadedBandpassFilter(this.sampleRate, band.lowHz, band.highHz);
 
     this.analysisWindowSamples = Math.max(
@@ -171,9 +183,37 @@ export class DrumHitAnalyzer {
       Math.round((this.sampleRate * TRANSIENT_SUBBLOCK_MS) / 1000),
     );
     this.captureBuffer = new Float32Array(this.analysisWindowSamples);
+    this.rawCaptureBuffer = new Float32Array(this.analysisWindowSamples);
 
     this.settleSamples = Math.max(1, Math.round((this.sampleRate * SETTLE_MS) / 1000));
     this.cooldownSamples = Math.max(1, Math.round((this.sampleRate * COOLDOWN_MS) / 1000));
+  }
+
+  private sanitizeCustomBand(band: BandpassRange | null | undefined): BandpassRange | null {
+    if (
+      !band ||
+      !Number.isFinite(band.lowHz) ||
+      !Number.isFinite(band.highHz) ||
+      band.lowHz <= 0 ||
+      band.highHz <= band.lowHz
+    ) {
+      return null;
+    }
+    return {
+      lowHz: band.lowHz,
+      highHz: band.highHz,
+    };
+  }
+
+  private resolveActiveBand(): BandpassRange {
+    if (this.customBand !== null) {
+      return { ...this.customBand };
+    }
+    return computeBandpassRange({
+      targetHz: this.targetHz,
+      targetFilterEnabled: this.targetFilterEnabled,
+      targetFilterSpanPct: this.targetFilterSpanPct,
+    });
   }
 
   updateConfig(update: DrumHitAnalyzerUpdate): void {
@@ -189,12 +229,11 @@ export class DrumHitAnalyzer {
     if (update.targetFilterSpanPct !== undefined && Number.isFinite(update.targetFilterSpanPct)) {
       this.targetFilterSpanPct = clamp(update.targetFilterSpanPct, 15, 80);
     }
+    if (update.customBand !== undefined) {
+      this.customBand = this.sanitizeCustomBand(update.customBand);
+    }
 
-    const band = computeBandpassRange({
-      targetHz: this.targetHz,
-      targetFilterEnabled: this.targetFilterEnabled,
-      targetFilterSpanPct: this.targetFilterSpanPct,
-    });
+    const band = this.resolveActiveBand();
     this.bandpassFilter.setRange(band.lowHz, band.highHz);
   }
 
@@ -440,8 +479,10 @@ export class DrumHitAnalyzer {
 
         for (let i = 0; i < toCopy; i++) {
           const sampleIdx = offset + i;
+          const rawSample = frame[sampleIdx];
           this.captureBuffer[this.captureIndex + i] = filtered[sampleIdx];
-          const absRaw = Math.abs(frame[sampleIdx]);
+          this.rawCaptureBuffer[this.captureIndex + i] = Number.isFinite(rawSample) ? rawSample : 0;
+          const absRaw = Math.abs(rawSample);
           if (absRaw > this.hitPeakRaw) {
             this.hitPeakRaw = absRaw;
           }
@@ -555,7 +596,7 @@ export class DrumHitAnalyzer {
     const activeRange = this.bandpassFilter.getRange();
     const detectOptions = {
       minHz: Math.max(26, activeRange.lowHz * 0.9),
-      maxHz: Math.min(650, activeRange.highHz * 1.1),
+      maxHz: Math.min(900, activeRange.highHz * 1.1),
     };
     const pitch = detectDrumPitch(this.captureBuffer, this.sampleRate, detectOptions);
 
@@ -625,6 +666,12 @@ export class DrumHitAnalyzer {
       };
     }
 
+    const overtonePeaks = extractSpectralPeaks(
+      this.rawCaptureBuffer,
+      this.sampleRate,
+      pitch.frequencyHz,
+    );
+
     return {
       status: 'valid',
       measuredHz: pitch.frequencyHz,
@@ -632,6 +679,7 @@ export class DrumHitAnalyzer {
       rmsDb,
       peak: this.hitPeakRaw,
       timestamp,
+      overtonePeaks,
     };
   }
 }
