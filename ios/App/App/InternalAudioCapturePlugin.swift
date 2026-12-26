@@ -527,8 +527,8 @@ public class InternalAudioCapturePlugin: CAPPlugin, CAPBridgedPlugin {
             bufferListSizeNeededOut: &bufferListSizeNeeded,
             bufferListOut: nil,
             bufferListSize: 0,
-            blockBufferStructureAllocator: kCFAllocatorDefault,
-            blockBufferBlockAllocator: kCFAllocatorDefault,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
             flags: 0,
             blockBufferOut: nil
         )
@@ -552,8 +552,8 @@ public class InternalAudioCapturePlugin: CAPPlugin, CAPBridgedPlugin {
             bufferListSizeNeededOut: nil,
             bufferListOut: audioBufferListPtr,
             bufferListSize: bufferListSizeNeeded,
-            blockBufferStructureAllocator: kCFAllocatorDefault,
-            blockBufferBlockAllocator: kCFAllocatorDefault,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
             flags: UInt32(kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment),
             blockBufferOut: &retainedBlockBuffer
         )
