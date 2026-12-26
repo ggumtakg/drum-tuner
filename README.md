@@ -1,11 +1,11 @@
 # 드럼 튜너 (Drum Tuner)
 
-휴대폰 마이크를 이용해 드럼 헤드의 목표 주파수를 맞추는 개인용 드럼 튜너 **PWA & Android 앱**입니다.  
+휴대폰 마이크를 이용해 드럼 헤드의 목표 주파수를 맞추는 개인용 드럼 튜너 **PWA(웹앱) · Android & iOS 앱**입니다.  
 합주실처럼 주변 악기 소리나 대화 소음이 섞이는 환경에서도 드럼 타격음을 안정적으로 판별할 수 있도록 소음 억제 파이프라인을 적용했습니다.
 
 > **오픈소스 · 권한 안심 안내**
 > - 본 프로젝트는 전체 소스 코드가 공개된 **오픈소스([MIT License](./LICENSE)) 앱**이며, 자체 외부 서버 전송이나 사용자 데이터 수집이 전혀 없습니다. (네트워크 연결은 GitHub 공식 공개 Releases API를 통한 새 버전 알림 확인 및 분석 탭의 공식 YouTube 임베드 재생에만 사용되며, 오프라인 환경에서도 모든 튜닝 기능이 그대로 동작합니다.)
-> - Android 앱의 유튜브 구간 분석 시 표시되는 **"화면 공유/녹화"** 권한 창은 Android OS 정책상 내부 오디오 캡처(`AudioPlaybackCapture`)가 동일한 시스템 권한 창을 공유하기 때문입니다. 화면 영상은 일절 캡처·저장하지 않으며, 앱 내에서 재생되는 오디오만 분석 후 즉시 메모리에서 폐기합니다.
+> - 모바일 앱의 유튜브 구간 분석 시 표시되는 Android **"화면 공유/녹화"**(`AudioPlaybackCapture`) 및 iOS **"화면 기록"**(`ReplayKit`) 권한 창은 각 OS 정책상 앱 내부 오디오 캡처가 동일한 시스템 권한 창을 공유하기 때문입니다. 화면 영상은 일절 캡처·저장하지 않으며, 앱 내에서 재생되는 오디오만 분석 후 즉시 메모리에서 폐기합니다.
 
 ## 핵심 기능
 
@@ -23,22 +23,22 @@
   - **인치별 권장 음역**: 프리셋 추가·수정 시 스네어·탐·킥 크기(인치)별 권장 상·하피 주파수 칩으로 빠르게 기준점을 잡을 수 있습니다.
   - **드럼셋 자동 계산기**: `4 / 5 / 6기통` 구성과 최저 플로어탐 기준음(직접 입력·추천값 또는 직전 실측값 반영), 탐 간 음정 간격(`단3도 · 장3도 · 완전4도 · 완전5도`), 하피(Reso) 울림 성향(`단일 헤드 · 상·하피 동일 · 하피 높게(+단3도) · 하피 낮게(-단2도)`)을 선택하면 전체 드럼 프리셋과 순차 조율 드럼셋을 한 번에 계산·미리듣기(연속 시연 포함)·생성합니다.
 - **앱 내 유튜브 구간 분석 & 오디오 파일 분석**:
-  - Android 앱(Android 10 이상)의 `분석` 탭에서 유튜브 링크를 붙여넣어 앱 안의 공식 플레이어로 원하는 드럼 구간을 재생하면서 **`● 이 구간 소리 캡처 시작` → `■ 캡처 중지 및 분석`** 으로 원음 내부 오디오(`AudioPlaybackCapture`, 최대 45초)를 바로 분석해 킥/탐/스네어 추정 주파수를 추출·미리듣기·튜너 적용·프리셋 저장할 수 있습니다.
+  - Android 앱(Android 10 이상, `AudioPlaybackCapture`) 및 **iOS 네이티브 앱(`.ipa`, iOS 15 이상, `ReplayKit` 내부 오디오 캡처)** 의 `분석` 탭에서 유튜브 링크를 붙여넣어 앱 안의 공식 플레이어로 원하는 드럼 구간을 재생하면서 **`● 이 구간 소리 캡처 시작` → `■ 캡처 중지 및 분석`** 으로 원음 내부 오디오(최대 45초)를 바로 분석해 킥/탐/스네어 추정 주파수를 추출·미리듣기·튜너 적용·프리셋 저장할 수 있습니다.
   - 저역 킥(`30~105 Hz`) 전용 파이프라인과 중·고역 스네어/탐(`95~500 Hz`) 이중 파이프라인, 심벌(하이햇·라이드·크래시) 오분류 차단, 드럼별 클러스터 정밀화 및 자동 음량 정규화(Auto-Normalize, 미디어 볼륨 1칸 저볼륨 대응·완전 음소거 차단)를 적용해 동시 타격(킥+스네어/심벌)과 짧은 뮤트 킥에서도 기본 주파수를 안정적으로 분리·추정합니다.
-  - 캡처 시작 시 Android 시스템 권한 창에 "화면 공유/녹화"로 표시되더라도 **화면은 전혀 캡처·저장되지 않으며 드럼 튜너 앱 안에서 재생되는 오디오만 분석 후 즉시 폐기**됩니다.
+  - 캡처 시작 시 Android `"화면 공유/녹화"` 또는 iOS `"화면 기록"` 시스템 권한 창이 표시되더라도 **화면 영상은 전혀 캡처·저장되지 않으며 드럼 튜너 앱 안에서 재생되는 오디오만 분석 후 즉시 폐기**됩니다.
   - `.mp3`/`.wav`/`.m4a` 오디오 파일 오프라인 분석과 PC용 `npm run analyze:yt` CLI 도구도 함께 지원합니다.
 - **주변 소음 대응 DSP 파이프라인**
   - **2초 주변 소음 자동 캘리브레이션**: 2초간 주변 악기·대화 소음 레벨을 수집해 상위 95백분위수(P95) 기준으로 권장 노이즈 게이트(`+10 dB` 헤드룸)를 자동 설정합니다.
   - **트랜지언트(타격) 판별**: 순간 에너지 상승과 어택 기울기를 검증해 지속적인 배경 소음을 거르고 실제 타격만 포착합니다.
   - **피치 일관성 검증**: 타격 후 안정화 구간을 거친 분석 창에서 서브 윈도우 간 피치 일관성과 신뢰도를 교차 검증하며, 과입력(클리핑)도 별도로 안내합니다.
   - **목표 주파수 대역 필터**: 목표 주파수 주변(`±15~80%`, 기본 `±40%`)만 통과시키는 캐스케이드 대역 통과(Band-pass) 필터로 다른 대역의 악기 간섭을 줄입니다.
-- **측정·캡처 중 화면 꺼짐 방지 (Wake Lock)**: 마이크 측정이나 내부 오디오 캡처가 활성화된 동안 Web Screen Wake Lock과 Android 네이티브 `FLAG_KEEP_SCREEN_ON`을 연동해 조율 중 화면이 꺼지지 않게 유지(`화면유지` 배지 표시)하고, 중지 시 즉시 해제합니다.
+- **측정·캡처 중 화면 꺼짐 방지 (Wake Lock)**: 마이크 측정이나 내부 오디오 캡처가 활성화된 동안 Web Screen Wake Lock과 모바일 네이티브 화면 유지(Android `FLAG_KEEP_SCREEN_ON` · iOS `isIdleTimerDisabled`)를 연동해 조율 중 화면이 꺼지지 않게 유지(`화면유지` 배지 표시)하고, 중지 시 즉시 해제합니다.
 - **프리셋 · 드럼셋 순차 조율 · 오프라인 JSON 백업/복원**:
   - 최초 실행 시 실전 12평균율 정음(`A4=440Hz`) 기준의 인치별 5대 표준 프리셋(`22" 킥 · 16" 플로어탐 · 12"/10" 랙탐 · 14" 양면 스네어`)과 **`표준 5기통 드럼셋` / `표준 4기통 드럼셋`**이 기본 세팅되어 즉시 조율을 시작할 수 있으며, 자주 쓰는 프리셋과 드럼셋을 자유롭게 저장·관리할 수 있습니다.
-  - 계정이나 서버 없이 전체 프리셋·드럼셋을 **JSON 파일 저장(Android 시스템 파일 저장 창 지원) 또는 클립보드 복사**로 내보내고, **기존 목록에 병합(Merge)** 하거나 **전체 덮어쓰기(Replace)** 로 복원할 수 있습니다.
+  - 계정이나 서버 없이 전체 프리셋·드럼셋을 **JSON 파일 저장(Android 시스템 파일 저장 창 · iOS 파일(Files) 앱 저장 시트 지원) 또는 클립보드 복사**로 내보내고, **기존 목록에 병합(Merge)** 하거나 **전체 덮어쓰기(Replace)** 로 복원할 수 있습니다.
   - `vite-plugin-pwa` 정적 자산 캐싱과 `localStorage` 영속 저장을 통해 완전 오프라인 환경에서도 그대로 동작합니다.
 - **인앱 실전 튜닝 가이드 (`?`)**: 튜너 상단 `? 가이드` 버튼에서 휴대폰 마이크 배치, 반대편 헤드 뮤트, 러그 별 패턴 순서, 상·하피 피치 비율에 따른 서스테인 조절 요령을 바로 확인할 수 있습니다.
-- **GitHub 새 버전 업데이트 알림**: 새 정식 릴리즈가 올라오면 상단 배너로 알려주며(원탭 APK 다운로드/릴리즈 이동, 이번 버전 닫기 지원), `? 가이드` 창에서도 현재 버전 확인 및 수동 업데이트 확인이 가능합니다.
+- **GitHub 새 버전 업데이트 알림**: 새 정식 릴리즈가 올라오면 상단 배너로 알려주며(플랫폼별 원탭 APK / IPA 다운로드 또는 릴리즈 이동, 이번 버전 닫기 지원), `? 가이드` 창에서도 현재 버전 확인 및 수동 업데이트 확인이 가능합니다.
 
 ## Android APK 설치 방법
 
@@ -49,12 +49,32 @@
 3. 앱을 처음 실행하고 마이크를 켜면 나타나는 **마이크 권한 요청을 허용**해 주세요.
 4. **합주실 사용 팁**: 주변에 다른 악기 소리나 대화가 있을 때는 드럼 타격을 잠시 멈춘 상태에서 상단 **소음 · 튜닝 설정 → `주변 소음 측정 (2초)`**을 먼저 실행하면, 현장 소음에 맞춘 노이즈 게이트가 자동으로 적용됩니다.
 
-## 로컬 개발 · 테스트 · Android APK 빌드
+## iOS (iPhone / iPad) 설치 방법
+
+Apple 유료 개발자 프로그램($99/년) 없이 아래 두 가지 무료 방식 중 원하는 방법으로 바로 사용할 수 있습니다.
+
+### 1. 무료 웹앱(PWA) 홈 화면 추가 — 일반 사용자 추천 (PC 불필요 · 만료 없음)
+
+1. iPhone 또는 iPad의 **Safari** 브라우저에서 **`https://ggumtakg.github.io/drum-tuner/`** 에 접속합니다.
+2. 화면 하단(또는 상단)의 **공유(`□↑`)** 버튼을 누른 뒤 **`홈 화면에 추가`** 를 선택합니다.
+3. 홈 화면에 생성된 **`드럼 튜너`** 아이콘으로 실행하고 마이크 권한을 허용하면 독립된 전체 화면 앱으로 동작합니다.
+   - PC 연결이나 7일 서명 갱신 없이 영구 무료로 사용할 수 있으며, 3모드 튜너·러그 균등 조율·기준음/타격 미리듣기·드럼셋 계산기·오디오 파일(`.mp3`/`.wav`/`.m4a`) 분석·오프라인 백업/복원을 모두 지원합니다. (웹/PWA 환경에서는 iOS 브라우저 보안 정책상 앱 내 유튜브 직접 오디오 캡처만 제외됩니다.)
+
+### 2. 미서명 `.ipa` 사이드로딩 설치 — 유튜브 내부 오디오 캡처 지원
+
+1. [GitHub Releases (최신 릴리즈)](https://github.com/ggumtakg/drum-tuner/releases/latest)에서 **`drum-tuner-ios-unsigned.ipa`** 파일을 다운로드합니다. (iOS 15.0 이상 지원)
+2. PC/Mac의 **[Sideloadly](https://sideloadly.io/)** 또는 **[AltStore](https://altstore.io/) / [SideStore](https://sidestore.io/)** 에 `drum-tuner-ios-unsigned.ipa`를 불러와 본인의 **무료 Apple ID**로 자가 서명(Self-Sign)하여 기기에 설치합니다.
+3. 최초 설치 시 iPhone/iPad **`설정 → 일반 → VPN 및 기기 관리`** 에서 본인 Apple ID 개발자 앱을 **신뢰(Trust)** 하고, iOS 16 이상에서는 **`설정 → 개인정보 보호 및 보안 → 개발자 모드`** 를 활성화해 주세요.
+   - 무료 Apple ID 자가 서명 앱은 Apple 정책상 7일마다 갱신이 필요하며, AltStore / SideStore의 동일 Wi-Fi 자동 갱신을 켜 두면 편리하게 유지할 수 있습니다.
+   - 네이티브 `.ipa` 앱에서는 `분석` 탭의 **유튜브 구간 내부 오디오 직접 캡처(ReplayKit)** 와 `프리셋` 탭의 **iOS 파일(Files) 앱 JSON 저장 시트**를 모두 사용할 수 있습니다.
+
+## 로컬 개발 · 테스트 · 모바일 앱 빌드
 
 ### 사전 요구 사항
 
 - Node.js 및 npm
 - Android APK 빌드 시: JDK(`JAVA_HOME` 설정 필요) 및 Android SDK (`android/local.properties`에 `sdk.dir` 구성)
+- iOS `.ipa` 로컬 빌드 시: macOS 및 Xcode (Windows/Linux 환경에서는 공개 저장소 무료 GitHub Actions `macos-15` 러너가 자동으로 `.ipa`를 빌드합니다)
 
 ### 웹 개발 및 테스트
 
@@ -75,7 +95,7 @@ npm run typecheck
 npm run build
 ```
 
-> 참고: 웹 빌드 결과물을 로컬에서 미리 보려면 `npm run preview`, Capacitor Android 프로젝트 동기화만 수행하려면 `npm run android:sync`를 사용할 수 있습니다.
+> 참고: 웹 빌드 결과물을 로컬에서 미리 보려면 `npm run preview`, Capacitor 프로젝트 동기화만 수행하려면 `npm run android:sync` 또는 `npm run ios:sync`를 사용할 수 있습니다. `main` 브랜치에 푸시하면 `.github/workflows/deploy-pages.yml`이 GitHub Pages(`https://ggumtakg.github.io/drum-tuner/`)로 PWA를 자동 배포합니다.
 
 ### PC 유튜브 / 오디오 드럼 분석 CLI
 
@@ -102,13 +122,24 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-21"
 npm run android:apk
 ```
 
+### iOS 미서명 `.ipa` 빌드 (macOS 로컬 & 무료 GitHub Actions CI)
+
+- **GitHub Actions 자동 빌드 (Mac 불필요 · 무료)**: 공개 저장소의 `.github/workflows/ios-build.yml` 워크플로가 `macos-15` 러너에서 `npm run typecheck` → `npm test` → `npm run build` → `npx cap sync ios` → iOS 시뮬레이터 컴파일 검증 및 실기기 Release 미서명 빌드(`CODE_SIGNING_ALLOWED=NO`)를 수행하여 `drum-tuner-ios-unsigned.ipa` 아티팩트를 생성하며, `v*` 태그 푸시 시 GitHub Release 자산으로 자동 첨부합니다.
+- **macOS 로컬 빌드**:
+  ```bash
+  npm run ios:sync
+  cd ios/App
+  xcodebuild -project App.xcodeproj -scheme App -sdk iphoneos -destination "generic/platform=iOS" -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" -derivedDataPath ./DerivedDataDevice build
+  ```
+  빌드된 `DerivedDataDevice/Build/Products/Release-iphoneos/App.app`을 `Payload/App.app` 폴더 구조로 압축(`.zip` → `.ipa`)하면 `drum-tuner-ios-unsigned.ipa`를 만들 수 있습니다.
+
 ## 기술 스택
 
 - **UI / 언어**: React 19, TypeScript 5
-- **빌드 / PWA**: Vite 6, `vite-plugin-pwa`
+- **빌드 / PWA**: Vite 6, `vite-plugin-pwa`, GitHub Pages
 - **오디오 / DSP**: Web Audio API, AudioWorklet (`pcm-worklet.js`, 미지원 환경 시 ScriptProcessor 폴백), TypeScript 기반 자체 DSP(Biquad 대역 통과 필터, 트랜지언트·피치 감지)
 - **테스트**: Vitest
-- **모바일 패키징**: Capacitor 8 Android (`com.personal.drumtuner`, 앱 이름: `드럼 튜너`)
+- **모바일 패키징**: Capacitor 8 Android & iOS (`com.personal.drumtuner`, 앱 이름: `드럼 튜너`)
 
 ## 라이선스
 

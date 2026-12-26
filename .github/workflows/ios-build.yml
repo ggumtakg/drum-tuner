@@ -1,0 +1,122 @@
+name: Build iOS App (Unsigned IPA)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript type check
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Sync Capacitor iOS project
+        run: npx cap sync ios
+
+      - name: Compile iOS Simulator (Debug)
+        run: |
+          cd ios/App
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -derivedDataPath ./DerivedDataSim \
+            build
+
+      - name: Build iOS Device (Release) and package unsigned IPA
+        run: |
+          cd ios/App
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            -derivedDataPath ./DerivedDataDevice \
+            build
+
+          APP_BUNDLE="DerivedDataDevice/Build/Products/Release-iphoneos/App.app"
+          if [ ! -d "$APP_BUNDLE" ]; then
+            echo "Error: Built App.app bundle not found at $APP_BUNDLE" >&2
+            exit 1
+          fi
+
+          rm -rf ./ipa_stage "$GITHUB_WORKSPACE/drum-tuner-ios-unsigned.ipa"
+          mkdir -p ./ipa_stage/Payload
+          cp -a "$APP_BUNDLE" ./ipa_stage/Payload/App.app
+          (
+            cd ./ipa_stage
+            zip -qry "$GITHUB_WORKSPACE/drum-tuner-ios-unsigned.ipa" Payload
+          )
+          rm -rf ./ipa_stage
+          ls -lh "$GITHUB_WORKSPACE/drum-tuner-ios-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: drum-tuner-ios-unsigned-ipa
+          path: drum-tuner-ios-unsigned.ipa
+          retention-days: 30
+
+      - name: Attach unsigned IPA to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_FOUND=false
+          for i in $(seq 1 12); do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              RELEASE_FOUND=true
+              break
+            fi
+            if [ "$i" -lt 12 ]; then
+              sleep 5
+            fi
+          done
+
+          if [ "$RELEASE_FOUND" = "true" ]; then
+            gh release upload "$GITHUB_REF_NAME" drum-tuner-ios-unsigned.ipa --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" drum-tuner-ios-unsigned.ipa \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes || \
+              gh release upload "$GITHUB_REF_NAME" drum-tuner-ios-unsigned.ipa --clobber
+          fi

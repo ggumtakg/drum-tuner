@@ -27,6 +27,7 @@ export interface ReleaseUpdateInfo {
   releaseName: string;
   htmlUrl: string;
   apkDownloadUrl: string | null;
+  ipaDownloadUrl: string | null;
   publishedAt: string | null;
 }
 
@@ -179,25 +180,30 @@ export function parseGitHubLatestReleasePayload(
 
   let preferredApkUrl: string | null = null;
   let fallbackApkUrl: string | null = null;
+  let preferredIpaUrl: string | null = null;
+  let fallbackIpaUrl: string | null = null;
 
   if (Array.isArray(payload.assets)) {
     for (const item of payload.assets) {
       if (!isRecord(item) || typeof item.name !== 'string') {
         continue;
       }
-      const lowerName = item.name.trim().toLowerCase();
-      if (!lowerName.endsWith('.apk')) {
-        continue;
-      }
       if (!isTrustedGitHubReleaseUrl(item.browser_download_url)) {
         continue;
       }
-      if (lowerName === 'drum-tuner.apk') {
-        preferredApkUrl = item.browser_download_url;
-        break;
-      }
-      if (fallbackApkUrl === null) {
-        fallbackApkUrl = item.browser_download_url;
+      const lowerName = item.name.trim().toLowerCase();
+      if (lowerName.endsWith('.apk')) {
+        if (lowerName === 'drum-tuner.apk' && preferredApkUrl === null) {
+          preferredApkUrl = item.browser_download_url;
+        } else if (fallbackApkUrl === null) {
+          fallbackApkUrl = item.browser_download_url;
+        }
+      } else if (lowerName.endsWith('.ipa')) {
+        if (lowerName === 'drum-tuner-ios-unsigned.ipa' && preferredIpaUrl === null) {
+          preferredIpaUrl = item.browser_download_url;
+        } else if (fallbackIpaUrl === null) {
+          fallbackIpaUrl = item.browser_download_url;
+        }
       }
     }
   }
@@ -208,6 +214,7 @@ export function parseGitHubLatestReleasePayload(
     releaseName,
     htmlUrl,
     apkDownloadUrl: preferredApkUrl ?? fallbackApkUrl,
+    ipaDownloadUrl: preferredIpaUrl ?? fallbackIpaUrl,
     publishedAt,
   };
 }
@@ -252,10 +259,12 @@ function sanitizeCachedRelease(raw: unknown): ReleaseUpdateInfo | null {
   const htmlUrl = isTrustedGitHubReleaseUrl(raw.htmlUrl)
     ? raw.htmlUrl
     : GITHUB_RELEASES_PAGE_URL;
-  const apkDownloadUrl =
-    raw.apkDownloadUrl !== null && isTrustedGitHubReleaseUrl(raw.apkDownloadUrl)
-      ? raw.apkDownloadUrl
-      : null;
+  const apkDownloadUrl = isTrustedGitHubReleaseUrl(raw.apkDownloadUrl)
+    ? raw.apkDownloadUrl
+    : null;
+  const ipaDownloadUrl = isTrustedGitHubReleaseUrl(raw.ipaDownloadUrl)
+    ? raw.ipaDownloadUrl
+    : null;
   const publishedAt =
     typeof raw.publishedAt === 'string' && raw.publishedAt.trim().length > 0
       ? raw.publishedAt.trim()
@@ -267,6 +276,7 @@ function sanitizeCachedRelease(raw: unknown): ReleaseUpdateInfo | null {
     releaseName,
     htmlUrl,
     apkDownloadUrl,
+    ipaDownloadUrl,
     publishedAt,
   };
 }

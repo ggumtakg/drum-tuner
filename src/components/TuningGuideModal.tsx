@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { NativeAppPlatform } from '../audio/internalAudioCapture.ts';
 import {
   CURRENT_APP_VERSION,
   GITHUB_RELEASES_PAGE_URL,
@@ -13,6 +14,7 @@ export interface TuningGuideModalProps {
   availableUpdate?: ReleaseUpdateInfo | null;
   isCheckingUpdate?: boolean;
   updateCheckFeedback?: string | null;
+  nativePlatform?: NativeAppPlatform;
   isNativeApp?: boolean;
   onCheckForUpdates?: () => void;
 }
@@ -141,6 +143,7 @@ export function TuningGuideModal({
   availableUpdate = null,
   isCheckingUpdate = false,
   updateCheckFeedback = null,
+  nativePlatform,
   isNativeApp = false,
   onCheckForUpdates,
 }: TuningGuideModalProps) {
@@ -339,20 +342,34 @@ export function TuningGuideModal({
           availableUpdate !== null ||
           Boolean(updateCheckFeedback)) && (() => {
           const resolvedVersion = currentVersion ?? CURRENT_APP_VERSION;
+          const effectivePlatform: NativeAppPlatform =
+            nativePlatform ?? (isNativeApp ? 'android' : 'web');
           const hasApkDownload =
-            Boolean(isNativeApp) &&
+            effectivePlatform === 'android' &&
             availableUpdate !== null &&
             availableUpdate.apkDownloadUrl !== null &&
             isTrustedGitHubReleaseUrl(availableUpdate.apkDownloadUrl);
+          const hasIpaDownload =
+            effectivePlatform === 'ios' &&
+            availableUpdate !== null &&
+            availableUpdate.ipaDownloadUrl !== null &&
+            isTrustedGitHubReleaseUrl(availableUpdate.ipaDownloadUrl);
           const rawUpdateUrl =
             availableUpdate !== null
               ? hasApkDownload
                 ? availableUpdate.apkDownloadUrl!
-                : availableUpdate.htmlUrl
+                : hasIpaDownload
+                  ? availableUpdate.ipaDownloadUrl!
+                  : availableUpdate.htmlUrl
               : GITHUB_RELEASES_PAGE_URL;
           const safeUpdateUrl = isTrustedGitHubReleaseUrl(rawUpdateUrl)
             ? rawUpdateUrl
             : GITHUB_RELEASES_PAGE_URL;
+          const updateCtaLabel = hasApkDownload
+            ? '⬇ APK 받기'
+            : hasIpaDownload
+              ? '⬇ IPA 받기'
+              : '릴리즈 열기';
 
           return (
             <div className="guide-version-bar">
@@ -376,7 +393,7 @@ export function TuningGuideModal({
                       rel="noopener noreferrer"
                       className="btn btn-primary btn-compact"
                     >
-                      {hasApkDownload ? '⬇ APK 받기' : '릴리즈 열기'}
+                      {updateCtaLabel}
                     </a>
                   )}
                   {onCheckForUpdates && (

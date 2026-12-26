@@ -41,7 +41,7 @@ function createJsonResponse(body: unknown, status = 200): Response {
 
 describe('C11 GitHub release update checker & boundary validation', () => {
   it('parses and compares stable semver tags numerically while rejecting prereleases', () => {
-    expect(CURRENT_APP_VERSION).toBe('2.0.1');
+    expect(CURRENT_APP_VERSION).toBe('2.1.0');
     expect(UPDATE_CACHE_STORAGE_KEY).toBe('drum_tuner_update_check_v1');
     expect(UPDATE_CACHE_STORAGE_KEY).not.toBe('drum_tuner_v1');
 
@@ -110,7 +110,7 @@ describe('C11 GitHub release update checker & boundary validation', () => {
     expect(isTrustedGitHubReleaseUrl(null)).toBe(false);
   });
 
-  it('filters draft/prerelease payloads and prioritizes trusted drum-tuner.apk asset', () => {
+  it('filters draft/prerelease payloads and prioritizes trusted drum-tuner.apk & drum-tuner-ios-unsigned.ipa assets simultaneously', () => {
     expect(
       parseGitHubLatestReleasePayload({
         tag_name: 'v2.1.0',
@@ -140,6 +140,10 @@ describe('C11 GitHub release update checker & boundary validation', () => {
           browser_download_url: 'https://evil.example.com/untrusted.apk',
         },
         {
+          name: 'untrusted.ipa',
+          browser_download_url: 'https://evil.example.com/drum-tuner-ios-unsigned.ipa',
+        },
+        {
           name: 'other-build.APK',
           browser_download_url:
             'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/other-build.APK',
@@ -148,6 +152,16 @@ describe('C11 GitHub release update checker & boundary validation', () => {
           name: 'drum-tuner.apk',
           browser_download_url:
             'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/drum-tuner.apk',
+        },
+        {
+          name: 'other-ios.IPA',
+          browser_download_url:
+            'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/other-ios.IPA',
+        },
+        {
+          name: 'drum-tuner-ios-unsigned.ipa',
+          browser_download_url:
+            'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/drum-tuner-ios-unsigned.ipa',
         },
       ],
     });
@@ -159,8 +173,28 @@ describe('C11 GitHub release update checker & boundary validation', () => {
       htmlUrl: GITHUB_RELEASES_PAGE_URL,
       apkDownloadUrl:
         'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/drum-tuner.apk',
+      ipaDownloadUrl:
+        'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/drum-tuner-ios-unsigned.ipa',
       publishedAt: '2026-12-22T00:00:00Z',
     });
+
+    const fallbackIpaOnly = parseGitHubLatestReleasePayload({
+      tag_name: 'v2.2.0',
+      draft: false,
+      prerelease: false,
+      html_url: 'https://github.com/ggumtakg/drum-tuner/releases/tag/v2.2.0',
+      assets: [
+        {
+          name: 'custom-ios-build.ipa',
+          browser_download_url:
+            'https://github.com/ggumtakg/drum-tuner/releases/download/v2.2.0/custom-ios-build.ipa',
+        },
+      ],
+    });
+    expect(fallbackIpaOnly?.apkDownloadUrl).toBeNull();
+    expect(fallbackIpaOnly?.ipaDownloadUrl).toBe(
+      'https://github.com/ggumtakg/drum-tuner/releases/download/v2.2.0/custom-ios-build.ipa',
+    );
   });
 
   it('detects new release, serves 6-hour cache without refetching, and resolves up-to-date after app upgrade', async () => {
@@ -212,6 +246,7 @@ describe('C11 GitHub release update checker & boundary validation', () => {
         htmlUrl: 'https://github.com/ggumtakg/drum-tuner/releases/tag/v2.1.0',
         apkDownloadUrl:
           'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/drum-tuner.apk',
+        ipaDownloadUrl: null,
         publishedAt: '2026-12-22T01:00:00Z',
       },
       dismissed: false,
@@ -400,5 +435,79 @@ describe('C11 GitHub release update checker & boundary validation', () => {
       status: 'error',
       message: '업데이트 정보를 가져오지 못했습니다. 잠시 후 다시 시도해 주세요.',
     });
+  });
+
+  it('normalizes legacy cached releases missing ipaDownloadUrl and sanitizes untrusted cached IPA URLs', async () => {
+    const t0 = 1_700_300_000_000;
+    const legacyStorage = createMemoryStorage({
+      [UPDATE_CACHE_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        checkedAt: t0,
+        latestRelease: {
+          latestVersion: '2.2.0',
+          tagName: 'v2.2.0',
+          releaseName: 'v2.2.0',
+          htmlUrl: 'https://github.com/ggumtakg/drum-tuner/releases/tag/v2.2.0',
+          apkDownloadUrl:
+            'https://github.com/ggumtakg/drum-tuner/releases/download/v2.2.0/drum-tuner.apk',
+          // ipaDownloadUrl intentionally omitted to simulate v2.0.x localStorage cache
+          publishedAt: '2026-12-25T00:00:00Z',
+        },
+        dismissedVersion: null,
+      }),
+    });
+
+    const legacyRes = await checkLatestGitHubRelease({
+      currentVersion: '2.1.0',
+      nowMs: t0 + 1000,
+      isOnline: true,
+      fetchImpl: async () => {
+        throw new Error('should serve from valid TTL cache');
+      },
+      storage: legacyStorage,
+    });
+
+    expect(legacyRes).toEqual({
+      status: 'update-available',
+      update: {
+        latestVersion: '2.2.0',
+        tagName: 'v2.2.0',
+        releaseName: 'v2.2.0',
+        htmlUrl: 'https://github.com/ggumtakg/drum-tuner/releases/tag/v2.2.0',
+        apkDownloadUrl:
+          'https://github.com/ggumtakg/drum-tuner/releases/download/v2.2.0/drum-tuner.apk',
+        ipaDownloadUrl: null,
+        publishedAt: '2026-12-25T00:00:00Z',
+      },
+      dismissed: false,
+      fromCache: true,
+    });
+
+    const untrustedIpaStorage = createMemoryStorage({
+      [UPDATE_CACHE_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        checkedAt: t0,
+        latestRelease: {
+          latestVersion: '2.2.0',
+          tagName: 'v2.2.0',
+          releaseName: 'v2.2.0',
+          htmlUrl: 'https://github.com/ggumtakg/drum-tuner/releases/tag/v2.2.0',
+          apkDownloadUrl: null,
+          ipaDownloadUrl: 'https://evil.example.com/malicious.ipa',
+          publishedAt: null,
+        },
+        dismissedVersion: null,
+      }),
+    });
+
+    const sanitizedRes = await checkLatestGitHubRelease({
+      currentVersion: '2.1.0',
+      nowMs: t0 + 1000,
+      storage: untrustedIpaStorage,
+    });
+    expect(sanitizedRes.status).toBe('update-available');
+    if (sanitizedRes.status === 'update-available') {
+      expect(sanitizedRes.update.ipaDownloadUrl).toBeNull();
+    }
   });
 });

@@ -794,7 +794,7 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
     expect(customNamed.snareWires).toBe(false);
   });
 
-  it('renders UpdateNoticeBanner and TuningGuideModal version/manual update check bar', () => {
+  it('renders UpdateNoticeBanner and TuningGuideModal version/manual update check bar across android, ios, and web platforms', () => {
     const sampleUpdate: ReleaseUpdateInfo = {
       latestVersion: '2.1.0',
       tagName: 'v2.1.0',
@@ -802,33 +802,74 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
       htmlUrl: 'https://github.com/ggumtakg/drum-tuner/releases/tag/v2.1.0',
       apkDownloadUrl:
         'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/drum-tuner.apk',
+      ipaDownloadUrl:
+        'https://github.com/ggumtakg/drum-tuner/releases/download/v2.1.0/drum-tuner-ios-unsigned.ipa',
       publishedAt: '2026-12-22T00:00:00Z',
     };
 
-    const nativeBannerHtml = renderToStaticMarkup(
+    // Android native platform -> APK download CTA
+    const androidBannerHtml = renderToStaticMarkup(
+      createElement(UpdateNoticeBanner, {
+        update: sampleUpdate,
+        nativePlatform: 'android',
+        onDismiss: noop,
+      }),
+    );
+    expect(androidBannerHtml).toContain('update-notice-banner');
+    expect(androidBannerHtml).toContain('v2.1.0');
+    expect(androidBannerHtml).toContain('⬇ APK 받기');
+    expect(androidBannerHtml).toContain(sampleUpdate.apkDownloadUrl);
+    expect(androidBannerHtml).toContain('aria-label="이번 버전 업데이트 알림 닫기"');
+
+    // Legacy isNativeApp: true prop backward compatibility -> defaults to android APK CTA
+    const legacyNativeBannerHtml = renderToStaticMarkup(
       createElement(UpdateNoticeBanner, {
         update: sampleUpdate,
         isNativeApp: true,
         onDismiss: noop,
       }),
     );
-    expect(nativeBannerHtml).toContain('update-notice-banner');
-    expect(nativeBannerHtml).toContain('v2.1.0');
-    expect(nativeBannerHtml).toContain('⬇ APK 받기');
-    expect(nativeBannerHtml).toContain(sampleUpdate.apkDownloadUrl);
-    expect(nativeBannerHtml).toContain('aria-label="이번 버전 업데이트 알림 닫기"');
+    expect(legacyNativeBannerHtml).toContain('⬇ APK 받기');
+    expect(legacyNativeBannerHtml).toContain(sampleUpdate.apkDownloadUrl);
 
+    // iOS native platform -> IPA download CTA
+    const iosBannerHtml = renderToStaticMarkup(
+      createElement(UpdateNoticeBanner, {
+        update: sampleUpdate,
+        nativePlatform: 'ios',
+        onDismiss: noop,
+      }),
+    );
+    expect(iosBannerHtml).toContain('⬇ IPA 받기');
+    expect(iosBannerHtml).toContain(sampleUpdate.ipaDownloadUrl);
+    expect(iosBannerHtml).not.toContain('⬇ APK 받기');
+
+    // iOS native platform when ipaDownloadUrl is absent -> falls back to htmlUrl release page
+    const iosFallbackBannerHtml = renderToStaticMarkup(
+      createElement(UpdateNoticeBanner, {
+        update: { ...sampleUpdate, ipaDownloadUrl: null },
+        nativePlatform: 'ios',
+        onDismiss: noop,
+      }),
+    );
+    expect(iosFallbackBannerHtml).toContain('릴리즈 보기');
+    expect(iosFallbackBannerHtml).toContain(sampleUpdate.htmlUrl);
+
+    // Web / iOS Safari PWA platform -> Release page CTA even when APK & IPA assets exist
     const webBannerHtml = renderToStaticMarkup(
       createElement(UpdateNoticeBanner, {
         update: sampleUpdate,
-        isNativeApp: false,
+        nativePlatform: 'web',
         onDismiss: noop,
       }),
     );
     expect(webBannerHtml).toContain('릴리즈 보기');
     expect(webBannerHtml).toContain(sampleUpdate.htmlUrl);
+    expect(webBannerHtml).not.toContain('⬇ APK 받기');
+    expect(webBannerHtml).not.toContain('⬇ IPA 받기');
 
-    const guideWithUpdateHtml = renderToStaticMarkup(
+    // TuningGuideModal on Android -> '⬇ APK 받기'
+    const guideAndroidHtml = renderToStaticMarkup(
       createElement(TuningGuideModal, {
         isOpen: true,
         onClose: noop,
@@ -836,15 +877,44 @@ describe('C10 Stage 2 UI boundaries and representative component paths', () => {
         availableUpdate: sampleUpdate,
         isCheckingUpdate: false,
         updateCheckFeedback: '새 버전 v2.1.0이(가) 출시되었습니다.',
-        isNativeApp: true,
+        nativePlatform: 'android',
         onCheckForUpdates: noop,
       }),
     );
-    expect(guideWithUpdateHtml).toContain('guide-version-bar');
-    expect(guideWithUpdateHtml).toContain('앱 버전 v2.0.0');
-    expect(guideWithUpdateHtml).toContain('→ v2.1.0 업데이트 가능');
-    expect(guideWithUpdateHtml).toContain('⬇ APK 받기');
-    expect(guideWithUpdateHtml).toContain('🔄 업데이트 확인');
-    expect(guideWithUpdateHtml).toContain('새 버전 v2.1.0이(가) 출시되었습니다.');
+    expect(guideAndroidHtml).toContain('guide-version-bar');
+    expect(guideAndroidHtml).toContain('앱 버전 v2.0.0');
+    expect(guideAndroidHtml).toContain('→ v2.1.0 업데이트 가능');
+    expect(guideAndroidHtml).toContain('⬇ APK 받기');
+    expect(guideAndroidHtml).toContain(sampleUpdate.apkDownloadUrl);
+    expect(guideAndroidHtml).toContain('🔄 업데이트 확인');
+    expect(guideAndroidHtml).toContain('새 버전 v2.1.0이(가) 출시되었습니다.');
+
+    // TuningGuideModal on iOS -> '⬇ IPA 받기'
+    const guideIosHtml = renderToStaticMarkup(
+      createElement(TuningGuideModal, {
+        isOpen: true,
+        onClose: noop,
+        currentVersion: '2.0.0',
+        availableUpdate: sampleUpdate,
+        nativePlatform: 'ios',
+        onCheckForUpdates: noop,
+      }),
+    );
+    expect(guideIosHtml).toContain('⬇ IPA 받기');
+    expect(guideIosHtml).toContain(sampleUpdate.ipaDownloadUrl);
+
+    // TuningGuideModal on Web/PWA -> '릴리즈 열기'
+    const guideWebHtml = renderToStaticMarkup(
+      createElement(TuningGuideModal, {
+        isOpen: true,
+        onClose: noop,
+        currentVersion: '2.0.0',
+        availableUpdate: sampleUpdate,
+        nativePlatform: 'web',
+        onCheckForUpdates: noop,
+      }),
+    );
+    expect(guideWebHtml).toContain('릴리즈 열기');
+    expect(guideWebHtml).toContain(sampleUpdate.htmlUrl);
   });
 });

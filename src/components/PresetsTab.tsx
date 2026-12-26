@@ -1,6 +1,6 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
-  isAndroidNativeApp,
+  isMobileNativeApp,
   saveNativeJsonFile,
 } from '../audio/internalAudioCapture.ts';
 import {
@@ -725,7 +725,7 @@ export function PresetsTab({
     const json = onExportBackupJson();
     const filename = buildBackupFilename();
 
-    if (isAndroidNativeApp()) {
+    if (isMobileNativeApp()) {
       setBackupNotice(null);
       try {
         const res = await saveNativeJsonFile(filename, json);

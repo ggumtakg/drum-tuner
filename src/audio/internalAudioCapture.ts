@@ -1,5 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
+export type NativeAppPlatform = 'android' | 'ios' | 'web';
+
 export interface YouTubeVideoTarget {
   videoId: string;
   startSeconds: number;
@@ -73,6 +75,8 @@ const YOUTUBE_SHORT_HOSTS = new Set(['youtu.be', 'www.youtu.be']);
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
 export const MAX_INTERNAL_CAPTURE_SEC = 45;
+export const IOS_YOUTUBE_RELAY_URL =
+  'https://ggumtakg.github.io/drum-tuner/youtube-embed.html';
 
 function parseYouTubeTimeParam(rawValue: string | null): number {
   if (!rawValue) {
@@ -193,6 +197,25 @@ export function buildYouTubeEmbedUrl(videoId: string, startSeconds = 0): string 
       ? Math.floor(startSeconds)
       : 0;
   const base = `https://www.youtube-nocookie.com/embed/${videoId}?playsinline=1&rel=0`;
+  return safeStart > 0 ? `${base}&start=${safeStart}` : base;
+}
+
+export function buildYouTubePlayerFrameSrc(
+  videoId: string,
+  startSeconds = 0,
+  useHostedRelay = false,
+): string {
+  if (typeof videoId !== 'string' || !YOUTUBE_VIDEO_ID_RE.test(videoId)) {
+    return '';
+  }
+  if (!useHostedRelay) {
+    return buildYouTubeEmbedUrl(videoId, startSeconds);
+  }
+  const safeStart =
+    Number.isFinite(startSeconds) && Math.floor(startSeconds) > 0
+      ? Math.floor(startSeconds)
+      : 0;
+  const base = `${IOS_YOUTUBE_RELAY_URL}?v=${videoId}`;
   return safeStart > 0 ? `${base}&start=${safeStart}` : base;
 }
 
@@ -317,19 +340,42 @@ export function decodePcm16WavBase64(wavBase64: string): DecodedWavAudio {
   return { samples, sampleRate };
 }
 
+export function getNativeAppPlatform(): NativeAppPlatform {
+  if (!Capacitor.isNativePlatform()) {
+    return 'web';
+  }
+  const platform = Capacitor.getPlatform();
+  if (platform === 'android') {
+    return 'android';
+  }
+  if (platform === 'ios') {
+    return 'ios';
+  }
+  return 'web';
+}
+
 export function isAndroidNativeApp(): boolean {
-  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  return getNativeAppPlatform() === 'android';
+}
+
+export function isIOSNativeApp(): boolean {
+  return getNativeAppPlatform() === 'ios';
+}
+
+export function isMobileNativeApp(): boolean {
+  const platform = getNativeAppPlatform();
+  return platform === 'android' || platform === 'ios';
 }
 
 export async function checkInternalCaptureSupported(): Promise<InternalCaptureSupportResult> {
-  if (!isAndroidNativeApp()) {
+  if (!isMobileNativeApp()) {
     return { supported: false, sdkInt: 0 };
   }
   return InternalAudioCapture.isSupported();
 }
 
 export async function getInternalCaptureStatus(): Promise<InternalCaptureStatus> {
-  if (!isAndroidNativeApp()) {
+  if (!isMobileNativeApp()) {
     return {
       isCapturing: false,
       elapsedSec: 0,
@@ -340,21 +386,21 @@ export async function getInternalCaptureStatus(): Promise<InternalCaptureStatus>
 }
 
 export async function startInternalCapture(): Promise<StartInternalCaptureResult> {
-  if (!isAndroidNativeApp()) {
-    throw new Error('내부 오디오 캡처는 Android 앱에서만 지원됩니다.');
+  if (!isMobileNativeApp()) {
+    throw new Error('내부 오디오 캡처는 모바일 앱(Android / iOS)에서만 지원됩니다.');
   }
   return InternalAudioCapture.startCapture();
 }
 
 export async function stopInternalCapture(): Promise<StopInternalCaptureResult> {
-  if (!isAndroidNativeApp()) {
-    throw new Error('내부 오디오 캡처는 Android 앱에서만 지원됩니다.');
+  if (!isMobileNativeApp()) {
+    throw new Error('내부 오디오 캡처는 모바일 앱(Android / iOS)에서만 지원됩니다.');
   }
   return InternalAudioCapture.stopCapture();
 }
 
 export async function setNativeKeepScreenOn(enabled: boolean): Promise<boolean> {
-  if (!isAndroidNativeApp()) {
+  if (!isMobileNativeApp()) {
     return false;
   }
   try {
@@ -369,7 +415,7 @@ export async function saveNativeJsonFile(
   filename: string,
   content: string,
 ): Promise<{ saved: boolean; cancelled?: boolean }> {
-  if (!isAndroidNativeApp()) {
+  if (!isMobileNativeApp()) {
     return { saved: false };
   }
   return InternalAudioCapture.saveJsonFile({ filename, content });

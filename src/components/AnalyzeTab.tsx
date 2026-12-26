@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   MAX_INTERNAL_CAPTURE_SEC,
-  buildYouTubeEmbedUrl,
+  buildYouTubePlayerFrameSrc,
   checkInternalCaptureSupported,
   decodePcm16WavBase64,
   extractYouTubeVideoId,
   getInternalCaptureStatus,
-  isAndroidNativeApp,
+  getNativeAppPlatform,
   startInternalCapture,
   stopInternalCapture,
   type YouTubeVideoTarget,
@@ -112,16 +112,18 @@ export function AnalyzeTab({
   const pollInFlightRef = useRef(false);
   const captureStartMsRef = useRef(0);
 
-  const isAndroidApp = isAndroidNativeApp();
+  const nativePlatform = getNativeAppPlatform();
+  const isNativeCaptureApp = nativePlatform === 'android' || nativePlatform === 'ios';
+  const isIOSApp = nativePlatform === 'ios';
 
-  // YouTube player & Android internal capture state
+  // YouTube player & mobile native internal capture state
   const [ytInput, setYtInput] = useState('');
   const [ytInputError, setYtInputError] = useState<string | null>(null);
   const [loadedVideo, setLoadedVideo] = useState<YouTubeVideoTarget | null>(null);
   const [videoLoadKey, setVideoLoadKey] = useState(0);
 
   const [captureSupported, setCaptureSupported] = useState<boolean | null>(
-    isAndroidApp ? null : false,
+    isNativeCaptureApp ? null : false,
   );
   const [isCapturing, setIsCapturing] = useState(false);
   const [isCaptureStarting, setIsCaptureStarting] = useState(false);
@@ -275,7 +277,7 @@ export function AnalyzeTab({
   };
 
   useEffect(() => {
-    if (!isAndroidApp) {
+    if (!isNativeCaptureApp) {
       return;
     }
     let cancelled = false;
@@ -321,7 +323,7 @@ export function AnalyzeTab({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAndroidApp]);
+  }, [isNativeCaptureApp]);
 
   useEffect(() => {
     onCaptureStateChange?.(isCapturing);
@@ -577,7 +579,11 @@ export function AnalyzeTab({
               <iframe
                 key={`${loadedVideo.videoId}-${loadedVideo.startSeconds}-${videoLoadKey}`}
                 className="yt-iframe"
-                src={buildYouTubeEmbedUrl(loadedVideo.videoId, loadedVideo.startSeconds)}
+                src={buildYouTubePlayerFrameSrc(
+                  loadedVideo.videoId,
+                  loadedVideo.startSeconds,
+                  isIOSApp,
+                )}
                 title="유튜브 드럼 영상 플레이어"
                 allow="autoplay; encrypted-media; picture-in-picture"
                 allowFullScreen
@@ -586,11 +592,12 @@ export function AnalyzeTab({
             </div>
 
             <div className="yt-capture-panel">
-              {isAndroidApp ? (
+              {isNativeCaptureApp ? (
                 captureSupported === false ? (
                   <p className="yt-capture-notice">
-                    Android 10 이상 기기에서만 앱 내 유튜브 오디오 직접 캡처를 지원합니다. 아래
-                    오디오 파일 업로드 또는 PC CLI를 이용해 주세요.
+                    {isIOSApp
+                      ? 'iOS 시뮬레이터 또는 화면/오디오 기록이 제한된 기기에서는 앱 내 유튜브 오디오 직접 캡처를 사용할 수 없습니다. 아래 오디오 파일 업로드 또는 PC CLI를 이용해 주세요.'
+                      : 'Android 10 이상 기기에서만 앱 내 유튜브 오디오 직접 캡처를 지원합니다. 아래 오디오 파일 업로드 또는 PC CLI를 이용해 주세요.'}
                   </p>
                 ) : isCapturing ? (
                   <div className="yt-capture-active">
@@ -635,16 +642,15 @@ export function AnalyzeTab({
                 )
               ) : (
                 <p className="yt-capture-notice">
-                  앱 내 유튜브 오디오 직접 캡처는 Android 앱(APK)에서 지원됩니다. 아래 오디오 파일
-                  업로드 또는 PC CLI를 이용해 주세요.
+                  앱 내 유튜브 오디오 직접 캡처는 설치형 앱(Android APK / iOS IPA)에서 지원됩니다. 웹·홈 화면 앱(PWA)에서는 아래 오디오 파일 업로드 또는 PC CLI를 이용해 주세요.
                 </p>
               )}
 
-              {isAndroidApp && captureSupported !== false && (
+              {isNativeCaptureApp && captureSupported !== false && (
                 <p className="yt-capture-steps">
-                  Android 권한 창에 &apos;화면 공유/녹화&apos;로 표시되지만, 실제로는 화면을 전혀
-                  캡처·저장하지 않으며 드럼 튜너 앱 안에서 재생되는 오디오만 분석에 사용 후 즉시
-                  폐기됩니다.
+                  {isIOSApp
+                    ? "iOS 권한 창에 '화면 기록'으로 표시되지만, 실제로는 화면 영상을 전혀 저장하지 않으며 드럼 튜너 앱 안에서 재생되는 오디오만 분석에 사용 후 즉시 폐기됩니다."
+                    : "Android 권한 창에 '화면 공유/녹화'로 표시되지만, 실제로는 화면을 전혀 캡처·저장하지 않으며 드럼 튜너 앱 안에서 재생되는 오디오만 분석에 사용 후 즉시 폐기됩니다."}
                 </p>
               )}
 

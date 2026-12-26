@@ -4,6 +4,7 @@ import {
   type DrumHitSimParams,
   type SnareWireTension,
 } from './audio/drumSimulator.ts';
+import { getNativeAppPlatform } from './audio/internalAudioCapture.ts';
 import {
   MicEngine,
   type MicEngineError,
@@ -265,15 +266,7 @@ export function App() {
   const [toneError, setToneError] = useState<string | null>(null);
 
   // GitHub latest release update notification & manual check state
-  const isNativeApp =
-    typeof window !== 'undefined' &&
-    Boolean(
-      (
-        window as Window & {
-          Capacitor?: { isNativePlatform?: () => boolean };
-        }
-      ).Capacitor?.isNativePlatform?.(),
-    );
+  const nativePlatform = getNativeAppPlatform();
   const [availableUpdate, setAvailableUpdate] = useState<ReleaseUpdateInfo | null>(
     null,
   );
@@ -1627,7 +1620,7 @@ export function App() {
         {availableUpdate && !isUpdateBannerDismissed && (
           <UpdateNoticeBanner
             update={availableUpdate}
-            isNativeApp={isNativeApp}
+            nativePlatform={nativePlatform}
             onDismiss={handleDismissUpdateBanner}
           />
         )}
@@ -1863,7 +1856,7 @@ export function App() {
         availableUpdate={availableUpdate}
         isCheckingUpdate={isCheckingUpdate}
         updateCheckFeedback={updateCheckFeedback}
-        isNativeApp={isNativeApp}
+        nativePlatform={nativePlatform}
         onCheckForUpdates={() => {
           void handleManualCheckUpdate();
         }}

@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  IOS_YOUTUBE_RELAY_URL,
   buildYouTubeEmbedUrl,
+  buildYouTubePlayerFrameSrc,
   decodePcm16WavBase64,
   extractYouTubeVideoId,
+  getNativeAppPlatform,
+  isIOSNativeApp,
+  isMobileNativeApp,
   saveNativeJsonFile,
+  startInternalCapture,
+  stopInternalCapture,
 } from '../internalAudioCapture.ts';
 
 function encodeBytesToBase64(bytes: Uint8Array): string {
@@ -150,6 +157,45 @@ describe('extractYouTubeVideoId', () => {
       'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?playsinline=1&rel=0',
     );
   });
+
+  it('builds direct YouTube embed or iOS hosted HTTPS relay frame src and blocks malformed videoIds', () => {
+    expect(IOS_YOUTUBE_RELAY_URL).toBe(
+      'https://ggumtakg.github.io/drum-tuner/youtube-embed.html',
+    );
+
+    // Direct embed (Android / Web)
+    expect(buildYouTubePlayerFrameSrc('dQw4w9WgXcQ')).toBe(
+      'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?playsinline=1&rel=0',
+    );
+    expect(buildYouTubePlayerFrameSrc('dQw4w9WgXcQ', 85, false)).toBe(
+      'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?playsinline=1&rel=0&start=85',
+    );
+
+    // iOS WKWebView HTTPS hosted relay (prevents Error 153)
+    expect(buildYouTubePlayerFrameSrc('dQw4w9WgXcQ', 0, true)).toBe(
+      'https://ggumtakg.github.io/drum-tuner/youtube-embed.html?v=dQw4w9WgXcQ',
+    );
+    expect(buildYouTubePlayerFrameSrc('dQw4w9WgXcQ', -5, true)).toBe(
+      'https://ggumtakg.github.io/drum-tuner/youtube-embed.html?v=dQw4w9WgXcQ',
+    );
+    expect(buildYouTubePlayerFrameSrc('dQw4w9WgXcQ', 85.9, true)).toBe(
+      'https://ggumtakg.github.io/drum-tuner/youtube-embed.html?v=dQw4w9WgXcQ&start=85',
+    );
+
+    // Strict 11-char videoId guard against injection or malformed input
+    const malformedIds = [
+      '',
+      'short',
+      'tooLongVideoId123',
+      '"><script>x',
+      '../etc/pass',
+      'dQw4w9WgXcQ&autoplay=1',
+    ];
+    for (const badId of malformedIds) {
+      expect(buildYouTubePlayerFrameSrc(badId, 0, false)).toBe('');
+      expect(buildYouTubePlayerFrameSrc(badId, 30, true)).toBe('');
+    }
+  });
 });
 
 describe('decodePcm16WavBase64', () => {
@@ -221,10 +267,20 @@ describe('decodePcm16WavBase64', () => {
   });
 });
 
-describe('saveNativeJsonFile', () => {
-  it('returns { saved: false } safely on non-Android environments', async () => {
+describe('mobile native platform bridge guards on web', () => {
+  it('detects web platform and guards native capture / JSON save safely on non-native environments', async () => {
+    expect(getNativeAppPlatform()).toBe('web');
+    expect(isIOSNativeApp()).toBe(false);
+    expect(isMobileNativeApp()).toBe(false);
+
     await expect(saveNativeJsonFile('backup.json', '{"version":1}')).resolves.toEqual({
       saved: false,
     });
+    await expect(startInternalCapture()).rejects.toThrow(
+      '내부 오디오 캡처는 모바일 앱(Android / iOS)에서만 지원됩니다.',
+    );
+    await expect(stopInternalCapture()).rejects.toThrow(
+      '내부 오디오 캡처는 모바일 앱(Android / iOS)에서만 지원됩니다.',
+    );
   });
 });

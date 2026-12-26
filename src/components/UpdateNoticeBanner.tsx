@@ -1,3 +1,4 @@
+import type { NativeAppPlatform } from '../audio/internalAudioCapture.ts';
 import {
   GITHUB_RELEASES_PAGE_URL,
   isTrustedGitHubReleaseUrl,
@@ -6,23 +7,40 @@ import {
 
 export interface UpdateNoticeBannerProps {
   update: ReleaseUpdateInfo;
-  isNativeApp: boolean;
+  nativePlatform?: NativeAppPlatform;
+  isNativeApp?: boolean;
   onDismiss: () => void;
 }
 
 export function UpdateNoticeBanner({
   update,
+  nativePlatform,
   isNativeApp,
   onDismiss,
 }: UpdateNoticeBannerProps) {
+  const effectivePlatform: NativeAppPlatform =
+    nativePlatform ?? (isNativeApp ? 'android' : 'web');
   const hasApkDownload =
-    isNativeApp &&
+    effectivePlatform === 'android' &&
     update.apkDownloadUrl !== null &&
     isTrustedGitHubReleaseUrl(update.apkDownloadUrl);
-  const rawTargetUrl = hasApkDownload ? update.apkDownloadUrl! : update.htmlUrl;
+  const hasIpaDownload =
+    effectivePlatform === 'ios' &&
+    update.ipaDownloadUrl !== null &&
+    isTrustedGitHubReleaseUrl(update.ipaDownloadUrl);
+  const rawTargetUrl = hasApkDownload
+    ? update.apkDownloadUrl!
+    : hasIpaDownload
+      ? update.ipaDownloadUrl!
+      : update.htmlUrl;
   const targetUrl = isTrustedGitHubReleaseUrl(rawTargetUrl)
     ? rawTargetUrl
     : GITHUB_RELEASES_PAGE_URL;
+  const ctaLabel = hasApkDownload
+    ? '⬇ APK 받기'
+    : hasIpaDownload
+      ? '⬇ IPA 받기'
+      : '릴리즈 보기';
 
   return (
     <div className="update-notice-banner" role="status" aria-live="polite">
@@ -42,7 +60,7 @@ export function UpdateNoticeBanner({
           rel="noopener noreferrer"
           className="btn btn-primary btn-compact update-notice-cta"
         >
-          {hasApkDownload ? '⬇ APK 받기' : '릴리즈 보기'}
+          {ctaLabel}
         </a>
         <button
           type="button"

@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  base: './',
   plugins: [
     react(),
     VitePWA({
@@ -15,8 +16,8 @@ export default defineConfig({
         short_name: '드럼 튜너',
         description: '주변 소음에 강한 개인용 모바일 드럼 튜너',
         lang: 'ko',
-        start_url: '/',
-        scope: '/',
+        start_url: './',
+        scope: './',
         display: 'standalone',
         orientation: 'portrait',
         theme_color: '#0f172a',
@@ -50,6 +51,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
+        navigateFallbackDenylist: [/\/youtube-embed\.html(?:$|\?)/],
+        ignoreURLParametersMatching: [/^utm_/, /^fbclid$/, /^v$/, /^start$/],
       },
     }),
   ],
